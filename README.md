@@ -1,8 +1,35 @@
 # shogi-synth
 
-スマホで対局中の盤を撮った状況を Blender Cycles で合成し、JPEG と正解 JSON を同時に出力します。Python 3.11 と依存パッケージは uv で取得します。Blender アプリの起動は不要です。Apple Silicon の macOS で動作確認しました。
+スマホで対局中の盤を撮った状況を Blender Cycles で合成し、JPEG と正解 JSON を同時に出力します。
+
+## 生成サンプル
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <a href="samples/000000001.jpg"><img src="samples/000000001.jpg" alt="木のテーブルに置いた将棋盤を斜めから撮影した局面"></a>
+      木のテーブル・一文字駒 · <a href="samples/000000001.json">正解JSON</a>
+    </td>
+    <td width="50%" align="center">
+      <a href="samples/000000008.jpg"><img src="samples/000000008.jpg" alt="畳の上の厚い将棋盤と左右の駒台"></a>
+      畳・厚い将棋盤 · <a href="samples/000000008.json">正解JSON</a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <a href="samples/000000003.jpg"><img src="samples/000000003.jpg" alt="布の上に持ち駒が散らばり、盤上に朱色の成駒がある局面"></a>
+      駒台なし・朱色の成駒 · <a href="samples/000000003.json">正解JSON</a>
+    </td>
+    <td width="50%" align="center">
+      <a href="variants/000000000.jpg"><img src="variants/000000000.jpg" alt="二つ折り盤を上から撮影し、駒台の持ち駒がさまざまな方向を向いた局面"></a>
+      二つ折り盤・黒い成駒 · <a href="variants/000000000.json">正解JSON</a>
+    </td>
+  </tr>
+</table>
 
 ## 使い方
+
+Python 3.11 と依存パッケージは uv で取得します。Blender アプリの起動は不要です。Apple Silicon の macOS で動作確認しました。
 
 プロジェクトのディレクトリで実行します。初回は依存パッケージをダウンロードします。
 
