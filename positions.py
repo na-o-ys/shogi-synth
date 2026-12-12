@@ -42,7 +42,7 @@ def position(rng, sfen=None, plies=None):
     return board
 
 
-def hand_slots(rng, count, stand, side, board_width):
+def hand_slots(rng, count, stand, side, board_width, messy=False):
     # A shuffled grid also leaves room for a full hand in composed positions.
     cols = max(3, math.ceil(math.sqrt(count)))
     pitch = 1.09
@@ -62,6 +62,24 @@ def hand_slots(rng, count, stand, side, board_width):
                     break
                 radius += 0.018
         return cx, cy, length, points
+    if messy:
+        # Use continuous positions, expanding the stand if a dense hand won't fit.
+        points = []
+        for _ in range(count):
+            while True:
+                limit = length / 2 - 0.64
+                for _ in range(100):
+                    x, y = rng.uniform(-limit, limit), rng.uniform(-limit, limit)
+                    if all(math.hypot(x - u, y - v) > 1.25 for u, v, _ in points):
+                        points.append((x, y, rng.uniform(-math.pi, math.pi)))
+                        break
+                else:
+                    length += 0.22
+                    cx += side * 0.11
+                    cy += side * 0.11
+                    continue
+                break
+        return cx, cy, length, [(cx + x, cy + y, a) for x, y, a in points]
     slots = [(i, j) for i in range(cols) for j in range(cols)]
     rng.shuffle(slots)
     points = []

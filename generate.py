@@ -10,9 +10,10 @@ import bpy
 import numpy as np
 import shogi
 from bpy_extras.object_utils import world_to_camera_view
-from mathutils import Vector
+from mathutils import Matrix, Vector
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
+from optics import Lens
 from positions import DX, DY, WIDTHS, X, Y, hand_slots, position
 
 ASSETS = Path(__file__).resolve().parent / "assets"
@@ -98,6 +99,31 @@ def grain(rng, source, color, size):
     return gray.point(lut, "RGB")
 
 
+def tokin(im, color, bold):
+    # A continuous brush path with a thin return stroke and a broad final sweep.
+    mask = Image.new("L", (768, 768))
+    draw = ImageDraw.Draw(mask)
+    start = (80, 48, 3)
+    for c1, c2, end in [
+        ((120, 47, 18), (141, 94, 10), (119, 122, 6)),
+        ((101, 150, 5), (83, 116, 4), (154, 91, 11)),
+        ((218, 65, 17), (166, 113, 6), (117, 143, 8)),
+        ((41, 189, 13), (97, 222, 22), (197, 190, 5)),
+    ]:
+        for t in np.linspace(0, 1, 160):
+            v = 1 - t
+            x, y, r = [
+                v**3 * a + 3 * v * v * t * b + 3 * v * t * t * c + t**3 * d
+                for a, b, c, d in zip(start, c1, c2, end)
+            ]
+            r += bold * 0.35
+            draw.ellipse(
+                tuple(round(3 * i) for i in (x - r, y - r, x + r, y + r)), fill=255
+            )
+        start = end
+    im.paste(color, (0, 0, 256, 256), mask.resize(im.size, Image.Resampling.LANCZOS))
+
+
 def ink(im, font, chars, color, bold):
     for i, ch in enumerate(chars):
         mask = Image.new("L", (420, 420))
@@ -167,7 +193,9 @@ def teacup(rng, x, y):
             poly.use_smooth = True
 
 
-def build(rng, board, tmp, stands):
+def build(rng, board, tmp, args):
+    stands = args.stands
+    folded = args.fold == "yes" or (args.fold == "auto" and rng.random() < 0.28)
     floor = rng.choice(sorted(ASSETS.glob("*.jpg")))
     ground = box(
         "Surface",
@@ -186,6 +214,10 @@ def build(rng, board, tmp, stands):
     margin = rng.uniform(0.16, 0.43)
     w, h = 2 * (X + margin), 2 * (Y + margin)
     thick = rng.choice([0.065, 0.22, 0.47, 0.72, 1.1, 1.65, 2.4])
+    fold = 0
+    if folded:
+        thick = rng.uniform(0.19, 0.4)
+        fold = math.radians(rng.uniform(1.5, 6))
     source = rng.choice(GRAINS)
     base = rng.choice(
         [
@@ -197,7 +229,7 @@ def build(rng, board, tmp, stands):
             (229, 201, 156),
         ]
     )
-    if thick < 0.3 and rng.random() < 0.55:
+    if not folded and thick < 0.3 and rng.random() < 0.55:
         source = "mat"
         base = rng.choice(
             [(204, 179, 117), (220, 209, 171), (185, 187, 138), (241, 187, 106)]
@@ -222,25 +254,39 @@ def build(rng, board, tmp, stands):
         for y in (-1.65, 1.65):
             u, v = pixel(x, y)
             draw.ellipse((u - 11, v - 11, u + 11, v + 11), black)
-    if thick < 0.5 and rng.random() < 0.6:
-        draw.line([(0, 1024), (2047, 1024)], (100, 65, 34), 3)
-    wood.save(tmp / "grid.png")
-    slab = box(
-        "Board",
-        0,
-        0,
-        0,
-        w,
-        h,
-        thick,
-        material(tmp / "grid.png", rng.uniform(0.31, 0.65)),
-        min(0.035, thick * 0.25),
-    )
-    slab.data.materials.append(plain)
-    for poly in slab.data.polygons:
-        if poly.index != 1:
-            poly.material_index = 1
+    # Both halves pivot about their inner bottom edges. At the ridge the
+    # upper edges separate slightly. Each half uses its own half of the UV map.
+    roughness = rng.uniform(0.31, 0.65)
+    for side in [-1, 1] if folded else [0]:
+        path = tmp / f"grid{side}.png"
+        if folded:
+            top = 0 if side > 0 else 1024
+            wood.crop((0, top, 2048, top + 1024)).save(path)
+        else:
+            wood.save(path)
+        slab = box(
+            "Board",
+            0,
+            side * h / 4 * math.cos(fold),
+            h / 4 * math.sin(fold),
+            w,
+            h / 2 if folded else h,
+            thick,
+            material(path, roughness),
+            min(0.035, thick * 0.25),
+        )
+        slab.rotation_euler.x = -side * fold
+        slab.data.materials.append(plain)
+        for poly in slab.data.polygons:
+            if poly.index != 1:
+                poly.material_index = 1
+    if args.stand_layout != "auto" and stands == "auto":
+        stands = "yes"
     stand = rng.choice([True, False]) if stands == "auto" else stands == "yes"
+    messy = stand and (
+        args.stand_layout == "messy"
+        or (args.stand_layout == "auto" and rng.random() < 0.52)
+    )
     placements = []
     for sq in shogi.SQUARES:
         p = board.piece_at(sq)
@@ -257,7 +303,9 @@ def build(rng, board, tmp, stands):
             )
     for player, hand in enumerate(board.pieces_in_hand):
         pieces = sorted(hand.elements())
-        cx, cy, length, points = hand_slots(rng, len(pieces), stand, 1 - 2 * player, w)
+        cx, cy, length, points = hand_slots(
+            rng, len(pieces), stand, 1 - 2 * player, w, messy
+        )
         if stand:
             box(
                 "Komadai",
@@ -281,9 +329,16 @@ def build(rng, board, tmp, stands):
                     a,
                 )
             )
-    font_path = rng.choice(FONTS)
+    cursive = args.script == "cursive" or (
+        args.script == "auto" and rng.random() < 0.35
+    )
+    font_path = rng.choice(
+        [f for f in FONTS if f.stem.startswith("Yuji")] if cursive else FONTS
+    )
     font = ImageFont.truetype(font_path, 320)
     double, red = rng.choice([True, False]), rng.random() < 0.63
+    if args.promoted != "auto":
+        red = args.promoted == "red"
     bold = rng.randint(0, 6)
     size = rng.uniform(0.89, 1.025)
     depth = rng.uniform(0.22, 0.36)
@@ -313,7 +368,10 @@ def build(rng, board, tmp, stands):
         color = (170, 32, 14) if k > 8 and red else (21, 13, 9)
         u, v = rng.randrange(1280), rng.randrange(1280)
         face = stock.crop((u, v, u + 256, v + 256))
-        ink(face, font, chars, color, bold)
+        if cursive and k == shogi.PROM_PAWN:
+            tokin(face, color, bold)
+        else:
+            ink(face, font, chars, color, bold)
         path = tmp / f"p{i}.png"
         face.save(path)
         b = WIDTHS[k if k <= 8 else (k - 8 if k < 13 else k - 7)] * size
@@ -331,6 +389,14 @@ def build(rng, board, tmp, stands):
         )
         obj.location = (x, y, z)
         obj.rotation_euler.z = a + math.pi * p.color
+        if folded and sq:
+            # Pieces on the centre rank bridge the seam on both edges.
+            side = 0 if sq[1] == "e" else (1 if y > 0 else -1)
+            if side:
+                obj.location = surface(x, y, h, thick, fold, side)
+                obj.rotation_euler.rotate(Matrix.Rotation(-side * fold, 3, "X"))
+            else:
+                obj.location.z = thick * math.cos(fold) + h / 2 * math.sin(fold)
         labels.append(
             (
                 obj,
@@ -356,6 +422,9 @@ def build(rng, board, tmp, stands):
             "board_rgb": base,
             "board_size": [w, h, thick],
             "stands": stand,
+            "fold_deg": math.degrees(fold),
+            "stand_layout": ("messy" if messy else "ordered") if stand else None,
+            "cursive": cursive,
             "plastic": plastic,
             "font": font_path.stem,
             "two_char": double,
@@ -365,7 +434,15 @@ def build(rng, board, tmp, stands):
     )
 
 
-def camera(scene, rng, z, style, labels, full):
+def surface(x, y, h, z, fold, side):
+    return (
+        x,
+        y * math.cos(fold) + side * z * math.sin(fold),
+        z * math.cos(fold) + (h / 2 - abs(y)) * math.sin(fold),
+    )
+
+
+def camera(scene, rng, z, style, labels, full, lens):
     data = bpy.data.cameras.new("Phone")
     cam = bpy.data.objects.new("Phone", data)
     scene.collection.objects.link(cam)
@@ -385,15 +462,22 @@ def camera(scene, rng, z, style, labels, full):
 
     def project(point):
         p = world_to_camera_view(scene, cam, Vector(point))
-        return [
-            round(p.x * scene.render.resolution_x, 3),
-            round((1 - p.y) * scene.render.resolution_y, 3),
-        ]
-
-    def corners(x, y):
-        return [project((a, b, z)) for a, b in [(-x, y), (x, y), (x, -y), (-x, -y)]]
+        return lens.project(p.x * lens.width, (1 - p.y) * lens.height)
 
     w, h, _ = style["board_size"]
+    fold = math.radians(style["fold_deg"])
+
+    def on_board(x, y, side=None):
+        if side is None:
+            side = 1 if y > 0 else -1
+        return project(surface(x, y, h, z, fold, side))
+
+    def corners(x, y):
+        return [on_board(a, b) for a, b in [(-x, y), (x, y), (x, -y), (-x, -y)]]
+
+    def seam(x):
+        return [[on_board(a, 0, side) for a in (-x, x)] for side in (1, -1)]
+
     fill = rng.uniform(0.54, 0.99)
     extra = []
     if full:
@@ -406,13 +490,15 @@ def camera(scene, rng, z, style, labels, full):
                 and not obj.name.startswith("Tea")
             ):
                 extra.extend(obj.matrix_world @ Vector(v) for v in obj.bound_box)
-    distance = 16
+    distance = 24
     for _ in range(9):
         cam.location = target + direction * distance
         bpy.context.view_layer.update()
         extent = max(
             abs(v / s - 0.5) * 2
-            for point in corners(w / 2, h / 2) + [project(v) for v in extra]
+            for point in corners(w / 2, h / 2)
+            + [pt for edge in seam(w / 2) for pt in edge]
+            + [project(v) for v in extra]
             for v, s in zip(
                 point, (scene.render.resolution_x, scene.render.resolution_y)
             )
@@ -429,13 +515,20 @@ def camera(scene, rng, z, style, labels, full):
         )
         pieces.append(label)
     return {
+        "lens_k": lens.k,
+        "board_seam": seam(w / 2) if fold else [],
+        "grid_seam": [
+            [on_board(i * DX - X, 0, side) for i in range(10)] for side in (1, -1)
+        ]
+        if fold
+        else [],
         "board": corners(w / 2, h / 2),
         "grid": corners(X, Y),
         "pieces": pieces,
         "tilt_deg": math.degrees(tilt),
         "lens_mm": data.lens,
         "intersections": [
-            [project(((i - 4.5) * DX, (4.5 - j) * DY, z)) for i in range(10)]
+            [on_board((i - 4.5) * DX, (4.5 - j) * DY) for i in range(10)]
             for j in range(10)
         ],
     }
@@ -456,8 +549,19 @@ def render(args, seed, tmp, sfen):
     scene.render.image_settings.file_format = "PNG"
     scene.render.image_settings.color_mode = "RGB"
     scene.render.filepath = str(tmp / "frame.png")
-    z, labels, style = build(rng, board, tmp, args.stands)
-    meta = camera(scene, rng, z, style, labels, args.full)
+    z, labels, style = build(rng, board, tmp, args)
+    k = args.lens_k
+    if k is None:
+        k = rng.choice(
+            [
+                0,
+                rng.uniform(-0.09, -0.01),
+                rng.uniform(0.01, 0.09),
+                rng.uniform(0.04, 0.17),
+            ]
+        )
+    lens = Lens(args.width, args.height, k)
+    meta = camera(scene, rng, z, style, labels, args.full, lens)
     scene.world = bpy.data.worlds.new("Ambient")
     scene.world.color = (rng.uniform(0.14, 0.52),) * 3
     light = bpy.data.lights.new("Window", "AREA")
@@ -477,6 +581,7 @@ def render(args, seed, tmp, sfen):
     scene.view_settings.exposure = rng.uniform(-1.1, 0.45)
     bpy.ops.render.render(write_still=True)
     im = Image.open(tmp / "frame.png").convert("RGB")
+    im = lens.warp(im)
     sigma = rng.uniform(0, 0.62)
     noise = rng.uniform(0.4, 3.4)
     quality = rng.randint(81, 98)
@@ -513,11 +618,28 @@ def main():
         "--full", action="store_true", help="Frame both hands and the board"
     )
     parser.add_argument("--stands", choices=["yes", "no", "auto"], default="auto")
+    parser.add_argument("--fold", choices=["auto", "yes", "no"], default="auto")
+    parser.add_argument(
+        "--stand-layout", choices=["auto", "messy", "ordered"], default="auto"
+    )
+    parser.add_argument(
+        "--script", choices=["auto", "cursive", "regular"], default="auto"
+    )
+    parser.add_argument("--promoted", choices=["auto", "red", "black"], default="auto")
+    parser.add_argument(
+        "--lens-k",
+        type=float,
+        help="positive barrel, negative pincushion, 0 rectilinear",
+    )
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--plies", type=int)
     source.add_argument("--sfen")
     source.add_argument("--sfen-file", type=Path)
     args = parser.parse_args()
+    if args.lens_k is not None and not -0.12 <= args.lens_k <= 0.3:
+        parser.error("--lens-k must be between -0.12 and 0.3")
+    if args.stands == "no" and args.stand_layout != "auto":
+        parser.error("--stand-layout requires stands")
     if (
         min(args.count, args.samples, args.width, args.height) < 1
         or min(args.seed, args.plies or 0) < 0

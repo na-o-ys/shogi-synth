@@ -34,6 +34,11 @@ def check(path, full):
         return 0 <= x < data["width"] and 0 <= y < data["height"]
 
     assert all(map(inside, data["board"]))
+    folded = data["style"].get("fold_deg", 0) > 0
+    for field, count in [("board_seam", 2), ("grid_seam", 10)]:
+        seam = data.get(field, [])
+        assert len(seam) == (2 if folded else 0)
+        assert all(len(edge) == count and all(map(inside, edge)) for edge in seam)
     for piece in pieces:
         assert len(piece["top"]) == 5
         assert piece["inside_frame"] == all(map(inside, piece["top"]))

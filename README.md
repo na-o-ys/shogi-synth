@@ -21,6 +21,18 @@ uv run python validate.py out/train --full
 
 既定の局面は python-shogi の合法手から、駒取りや成りを優先しつつランダムに選びます。実戦の指し手分布とは異なります。実戦らしさを重視する場合は棋譜から切り出した SFEN を与えてください。評価用の分割は元の対局単位で行い、実写でも検証してください。手指、人物、部屋全体は描画していません。
 
+## 撮影と駒のバリエーション
+
+指定しなければ各条件を抽選します。成駒や持ち駒の有無は局面で決まります。
+
+| 引数 | 効果 |
+|---|---|
+| `--lens-k` | -0.12〜0.30。負で糸巻き型、正で樽型、0 で湾曲なし。未指定時は湾曲なしを含めて抽選 |
+| `--fold yes/no/auto` | 中央が浮いた二つ折り盤。左右の辺が五段目で折れ、片面の傾斜は1.5〜6度 |
+| `--stand-layout messy/ordered/auto` | 駒台の上で持ち駒をランダムに散らすか、整列させるかを指定。明示すると駒台ありになる |
+| `--script cursive/regular/auto` | cursive は毛筆系3書体から選び、「と」を独自の連綿した筆跡で描く。regular はフォントの字形をそのまま使う |
+| `--promoted black/red/auto` | 成駒の文字色。auto は約37%が黒 |
+
 ## ラベル
 
 座標はすべて左上原点で右向きが x、下向きが y のピクセル値です。
@@ -36,9 +48,25 @@ uv run python validate.py out/train --full
 | inside_frame | 上面5点がすべて画面内かどうか。遮蔽は判定しません |
 | style | 背景、盤材、盤の寸法（升の横幅を1とする）、駒台、駒の素材・書体など |
 
+折りたたみ盤の board_seam は折れ目の奥側と手前側の順に、各板の左右端を記録します。grid_seam は同じ順で縦罫線10本と折れ目の交点を記録します。平面なら両方とも空配列です。style.fold_deg は片面の傾斜角です。
+
+全座標にはレンズ歪みを適用済みです。lens_k は画像中心を原点、半対角長を1として、出力座標 p から元の座標へ p × (1 + k |p|²) / (1 + max(k, 0)) で戻す係数です。湾曲や折れ目があると四隅だけの射影変換では盤全体を補正できません。
+
 validate.py は画像の読み込み、寸法、SFEN と全駒ラベルの一致、交点配列の形と四隅、画角を検査します。画像を認識して文字を検証する機能はありません。
 
-## サンプルの再生成
+## 追加サンプルの再生成
+
+```sh
+uv run python generate.py --fold yes --stand-layout messy --script cursive --promoted black --lens-k .23 --full --seed 0 --out out/variants --samples 10
+uv run python generate.py --fold yes --stands no --script cursive --promoted red --lens-k -.1 --seed 3 --out out/variants --samples 10
+uv run python generate.py --fold yes --stand-layout messy --script cursive --promoted black --lens-k .3 --seed 11 --out out/variants --samples 10
+uv run python validate.py out/variants
+uv run python -m unittest
+```
+
+## 初版サンプルの再生成
+
+samples の12枚は初版 582310f で生成しました。現在の版は抽選順が変わっています。
 
 ```sh
 uv run python generate.py --out out/demo --width 1200 --height 960 --count 6 --samples 10 --full
