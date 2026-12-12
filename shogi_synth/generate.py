@@ -347,7 +347,7 @@ def build(rng, board, tmp, args, seed):
     if args.promoted_color:
         red = args.promoted_color == "red"
     size = rng.uniform(0.89, 1.025)
-    depth = rng.uniform(0.22, 0.36)
+    rng.random()  # Preserve seeded scenes after removing the random thickness draw.
     shoulder = rng.uniform(0.285, 0.35)
     taper = rng.uniform(0.34, 0.395)
     tint = rng.choice(
@@ -396,7 +396,9 @@ def build(rng, board, tmp, args, seed):
             (0, l / 2),
             (-b * taper, l * shoulder),
         ]
-        heights = [depth * (0.86 - 0.28 * y / l) for _, y in xy]
+        # Rear thickness scales with the piece width. The underside lies flat.
+        rear = 0.335 * b
+        heights = [rear - (y + l / 2) * math.tan(math.radians(10)) for _, y in xy]
         obj = prism(
             chars, xy, heights, material(path, 0.24 if plastic else 0.41), 0.013
         )

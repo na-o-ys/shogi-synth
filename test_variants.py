@@ -17,7 +17,7 @@ from shogi_synth.positions import hand_slots
 
 
 class PromotedPieces(unittest.TestCase):
-    def test_ttf_gold_faces(self):
+    def test_piece_geometry_and_ttf_gold_faces(self):
         from shogi_synth import generate
 
         board = shogi.Board("4k4/9/1+S1+N1+L3/9/4G4/9/1+s1+n1+l3/9/4K4 b - 1")
@@ -32,7 +32,14 @@ class PromotedPieces(unittest.TestCase):
                 masks = load_set(style["gold_set"])
                 color = (170, 32, 14) if red else (21, 13, 9)
                 seen = []
-                for i, (_, label) in enumerate(labels):
+                for i, (obj, label) in enumerate(labels):
+                    vertices = obj.data.vertices
+                    rear, tip = vertices[5].co, vertices[8].co
+                    width = vertices[6].co.x - rear.x
+                    self.assertAlmostEqual(rear.z / width, 0.335, places=6)
+                    slope = math.atan2(rear.z - tip.z, tip.y - rear.y)
+                    self.assertAlmostEqual(math.degrees(slope), 10, places=5)
+                    self.assertGreater(tip.z, 0)
                     symbol = label["symbol"]
                     if symbol == "G":
                         self.assertEqual(label["text"], "金将" if double else "金")
