@@ -97,6 +97,30 @@ class CommandLine(unittest.TestCase):
             self.assertTrue(data["style"]["cursive"])
             self.assertIn("+P", [piece["symbol"] for piece in data["pieces"]])
 
+    def test_low_angle(self):
+        from shogi_synth.validate import check
+
+        self.assertFalse(parse_args(["generate", "out"]).low_angle)
+        self.assertTrue(parse_args(["generate", "out", "--low-angle"]).low_angle)
+        with TemporaryDirectory() as tmp:
+            subprocess.run(
+                [
+                    "shogi-synth", "generate", tmp, "--full",
+                    "--azimuth", "270", "--elevation", "14",
+                    "--samples", "1", "--size", "320x240",
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            path = Path(tmp) / "000000000.json"
+            self.assertEqual(check(path, True), 40)
+            data = json.loads(path.read_text())
+            self.assertAlmostEqual(data["azimuth_deg"], 270)
+            self.assertAlmostEqual(data["elevation_deg"], 14)
+            self.assertAlmostEqual(data["tilt_deg"], 76)
+            self.assertEqual(data["lens_mm"], 26)
+            self.assertEqual(data["lens_k"], 0)
+
     def test_sfen_count(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "positions.txt"
