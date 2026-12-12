@@ -1,4 +1,3 @@
-import argparse
 import json
 import math
 import os
@@ -13,11 +12,11 @@ from bpy_extras.object_utils import world_to_camera_view
 from mathutils import Matrix, Vector
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
-from optics import Lens
-from positions import DX, DY, WIDTHS, X, Y, hand_slots, position
+from .optics import Lens
+from .piece_sets import TTF, dimensions, key_for, load_set
+from .positions import DX, DY, WIDTHS, X, Y, hand_slots, position
 
 ASSETS = Path(__file__).resolve().parent / "assets"
-FONTS = sorted(ASSETS.glob("*.ttf"))
 GRAINS = ["fine_grained_wood", "kitchen_wood", "lacquered_cherry_wood", "plywood"]
 TWO = [
     "",
@@ -195,7 +194,7 @@ def teacup(rng, x, y):
 
 def build(rng, board, tmp, args):
     stands = args.stands
-    folded = args.fold == "yes" or (args.fold == "auto" and rng.random() < 0.28)
+    folded = args.board == "folding" or (args.board is None and rng.random() < 0.28)
     floor = rng.choice(sorted(ASSETS.glob("*.jpg")))
     ground = box(
         "Surface",
@@ -280,12 +279,9 @@ def build(rng, board, tmp, args):
         for poly in slab.data.polygons:
             if poly.index != 1:
                 poly.material_index = 1
-    if args.stand_layout != "auto" and stands == "auto":
-        stands = "yes"
-    stand = rng.choice([True, False]) if stands == "auto" else stands == "yes"
+    stand = rng.choice([True, False]) if stands is None else stands != "none"
     messy = stand and (
-        args.stand_layout == "messy"
-        or (args.stand_layout == "auto" and rng.random() < 0.52)
+        stands == "messy" or (stands in (None, "present") and rng.random() < 0.52)
     )
     placements = []
     for sq in shogi.SQUARES:
@@ -329,17 +325,25 @@ def build(rng, board, tmp, args):
                     a,
                 )
             )
-    cursive = args.script == "cursive" or (
-        args.script == "auto" and rng.random() < 0.35
+    name = rng.choice(args.fonts)
+    if name in TTF:
+        masks = None
+        font = ImageFont.truetype(TTF[name], 320)
+        double, red = rng.choice([True, False]), rng.random() < 0.63
+        bold = rng.randint(0, 6)
+    else:
+        masks = load_set(name)
+        bold = 3  # Brush weight when overriding a photographed tokin.
+        double = name != "一字駒"
+        red = False
+    cursive = args.tokin == "cursive" or (
+        args.tokin is None
+        and masks is None
+        and name.startswith("Yuji")
+        and rng.random() < 0.35
     )
-    font_path = rng.choice(
-        [f for f in FONTS if f.stem.startswith("Yuji")] if cursive else FONTS
-    )
-    font = ImageFont.truetype(font_path, 320)
-    double, red = rng.choice([True, False]), rng.random() < 0.63
-    if args.promoted != "auto":
-        red = args.promoted == "red"
-    bold = rng.randint(0, 6)
+    if args.promoted_color:
+        red = args.promoted_color == "red"
     size = rng.uniform(0.89, 1.025)
     depth = rng.uniform(0.22, 0.36)
     shoulder = rng.uniform(0.285, 0.35)
@@ -370,12 +374,20 @@ def build(rng, board, tmp, args):
         face = stock.crop((u, v, u + 256, v + 256))
         if cursive and k == shogi.PROM_PAWN:
             tokin(face, color, bold)
+        elif masks is not None:
+            face.paste(color, (0, 0, 256, 256), masks[key_for(p)])
+            if k in (shogi.PROM_LANCE, shogi.PROM_KNIGHT, shogi.PROM_SILVER):
+                chars = "金"
         else:
             ink(face, font, chars, color, bold)
         path = tmp / f"p{i}.png"
         face.save(path)
-        b = WIDTHS[k if k <= 8 else (k - 8 if k < 13 else k - 7)] * size
-        l = 0.96 * size + 0.55 * (b - 0.88 * size)
+        if masks is not None:
+            width, length = dimensions(name, p)
+            b, l = width * size, length * size
+        else:
+            b = WIDTHS[k if k <= 8 else (k - 8 if k < 13 else k - 7)] * size
+            l = 0.96 * size + 0.55 * (b - 0.88 * size)
         xy = [
             (-b / 2, -l / 2),
             (b / 2, -l / 2),
@@ -426,7 +438,8 @@ def build(rng, board, tmp, args):
             "stand_layout": ("messy" if messy else "ordered") if stand else None,
             "cursive": cursive,
             "plastic": plastic,
-            "font": font_path.stem,
+            "font": name,
+            "font_source": "ttf" if masks is None else "photo",
             "two_char": double,
             "red": red,
             "piece_scale": size,
@@ -606,65 +619,16 @@ def render(args, seed, tmp, sfen):
     )
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--out", type=Path, default=Path("out"))
-    parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--count", type=int, default=1)
-    parser.add_argument("--samples", type=int, default=12)
-    parser.add_argument("--width", type=int, default=1280)
-    parser.add_argument("--height", type=int, default=960)
-    parser.add_argument(
-        "--full", action="store_true", help="Frame both hands and the board"
-    )
-    parser.add_argument("--stands", choices=["yes", "no", "auto"], default="auto")
-    parser.add_argument("--fold", choices=["auto", "yes", "no"], default="auto")
-    parser.add_argument(
-        "--stand-layout", choices=["auto", "messy", "ordered"], default="auto"
-    )
-    parser.add_argument(
-        "--script", choices=["auto", "cursive", "regular"], default="auto"
-    )
-    parser.add_argument("--promoted", choices=["auto", "red", "black"], default="auto")
-    parser.add_argument(
-        "--lens-k",
-        type=float,
-        help="positive barrel, negative pincushion, 0 rectilinear",
-    )
-    source = parser.add_mutually_exclusive_group()
-    source.add_argument("--plies", type=int)
-    source.add_argument("--sfen")
-    source.add_argument("--sfen-file", type=Path)
-    args = parser.parse_args()
-    if args.lens_k is not None and not -0.12 <= args.lens_k <= 0.3:
-        parser.error("--lens-k must be between -0.12 and 0.3")
-    if args.stands == "no" and args.stand_layout != "auto":
-        parser.error("--stand-layout requires stands")
-    if (
-        min(args.count, args.samples, args.width, args.height) < 1
-        or min(args.seed, args.plies or 0) < 0
-    ):
-        parser.error("Invalid size, count, seed, plies or samples")
-    positions = [args.sfen]
-    if args.sfen_file:
-        positions = [
-            s.strip() for s in args.sfen_file.read_text().splitlines() if s.strip()
-        ]
-        if not positions:
-            parser.error("Empty SFEN file")
-    args.out.mkdir(parents=True, exist_ok=True)
+def generate(args):
+    args.directory.mkdir(parents=True, exist_ok=True)
     for i in range(args.count):
         seed = args.seed + i
-        dest = args.out / f"{seed:09d}"
+        dest = args.directory / f"{seed:09d}"
         if any(dest.with_suffix(ext).exists() for ext in [".jpg", ".json"]):
             raise FileExistsError(dest)
-        with tempfile.TemporaryDirectory(dir=args.out.resolve()) as d:
+        with tempfile.TemporaryDirectory(dir=args.directory.resolve()) as d:
             tmp = Path(d)
-            render(args, seed, tmp, positions[i % len(positions)])
+            render(args, seed, tmp, args.positions[i % len(args.positions)])
             for ext in [".jpg", ".json"]:
                 os.replace(tmp / ("frame" + ext), dest.with_suffix(ext))
         print(dest, flush=True)
-
-
-if __name__ == "__main__":
-    main()

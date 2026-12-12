@@ -2,36 +2,60 @@
 
 スマホで対局中の盤を撮った状況を Blender Cycles で合成し、JPEG と正解 JSON を同時に出力します。Python 3.11 と依存パッケージは uv で取得します。Blender アプリの起動は不要です。Apple Silicon の macOS で動作確認しました。
 
-## 生成
+## 使い方
 
-このディレクトリで実行します。初回は bpy などのダウンロードが発生します。
+プロジェクトのディレクトリで実行します。初回は依存パッケージをダウンロードします。
 
 ```sh
-uv run python generate.py --out out/train --seed 1000 --count 100 --full
-uv run python validate.py out/train --full
+uv run shogi-synth fonts
+uv run shogi-synth generate out/train -n 100 --seed 1000 --full
+uv run shogi-synth validate out/train --full
 ```
 
-- 画像名は seed の9桁ゼロ埋めです。上の例は 1000〜1099 を生成します。次は 1100 から続けられます。既存ファイルがあれば上書きせず停止します。
-- 通常は盤を画面に収めます。持ち駒が切れる構図も含みます。持ち駒認識には `--full` を推奨します。画面内でも斜めから見て他の物体に隠れる場合があります。
-- `--stands auto` で駒台の有無を抽選します。`yes` または `no` で固定できます。
-- `--width 1280 --height 960 --samples 12` が既定値です。縦長も指定できます。試作には 4 samples、細線や影を重視する場合は 24 samples 以上が目安です。
-- `--plies 0` で初期局面、正整数で指定手数まで進めます。終局や千日手で早く止まる場合があります。未指定時は初期局面から終盤相当まで混ぜます。
-- `--sfen '局面文字列'` で局面を固定できます。`--sfen-file positions.txt` は1行1局面の SFEN を先頭から順に読み、行数を超えると先頭に戻ります。生成枚数は常に `--count` で指定します。入力局面の合法性は呼び出し側で確認してください。
-- 同じ設定、同じ入力順、同じ seed で配置を再現できます。描画環境によるピクセル差はあり得ます。
+上の例ではシード1000〜1099を使い、各シードを9桁にゼロ埋めした名前で JPEG と JSON を保存します。次は `--seed 1100` から続けられます。既存ファイルにぶつかると上書きせず停止します。全オプションは `uv run shogi-synth generate --help` で確認できます。
 
-既定の局面は python-shogi の合法手から、駒取りや成りを優先しつつランダムに選びます。実戦の指し手分布とは異なります。実戦らしさを重視する場合は棋譜から切り出した SFEN を与えてください。評価用の分割は元の対局単位で行い、実写でも検証してください。手指、人物、部屋全体は描画していません。
+## 書体
 
-## 撮影と駒のバリエーション
+画像ごとに13書体から各1/13の確率で1つ選び、盤上と両者の持ち駒に共通で使います。抽選は独立しているため、生成枚数が書体ごとに揃うとは限りません。
 
-指定しなければ各条件を抽選します。成駒や持ち駒の有無は局面で決まります。
+- 写真由来の9書体は錦旗、水無瀬、菱湖、源兵衛清安、金龍、鵞堂、淇洲、昇龍、一字駒です。
+- TTF の4書体は ShipporiMincho、YujiBoku、YujiMai、YujiSyuku です。
+
+```sh
+# 錦旗に固定
+uv run shogi-synth generate out/kinki --font 錦旗
+
+# 指定した2書体を各1/2で抽選
+uv run shogi-synth generate out/pair -n 20 --font 錦旗 --font YujiMai
+
+# 写真由来の9書体だけを抽選
+uv run shogi-synth generate out/photo -n 20 --font-source photo
+```
+
+`--font` は重複指定しても重みが増えません。`--font-source` は `photo` または `ttf` で候補を絞ります。両オプションは排他です。選んだ書体と由来を JSON の `style.font` と `style.font_source` に記録します。
+
+## 局面
+
+- `--plies 0` は初期局面、正整数なら最大で指定手数まで進めます。未指定時は初期局面から終盤相当まで混ぜます。
+- `--sfen '局面文字列'` は局面を固定します。`--sfen-file positions.txt` は空行を除いて1行1局面を順に使います。
+- `-n` または `--count` の既定値は1枚です。SFENファイルを渡した場合は各局面を1枚ずつ生成します。局面数を超える枚数を指定すると先頭に戻ります。
+
+自動生成では python-shogi の合法手から駒取りや成りを優先して選びます。実戦の分布を重視する場合は棋譜から切り出した SFEN を使ってください。入力局面の合法性は呼び出し側で確認してください。
+
+## 盤・駒と撮影条件
 
 | 引数 | 効果 |
 |---|---|
-| `--lens-k` | -0.12〜0.30。負で糸巻き型、正で樽型、0 で湾曲なし。未指定時は湾曲なしを含めて抽選 |
-| `--fold yes/no/auto` | 中央が浮いた二つ折り盤。左右の辺が五段目で折れ、片面の傾斜は1.5〜6度 |
-| `--stand-layout messy/ordered/auto` | 駒台の上で持ち駒をランダムに散らすか、整列させるかを指定。明示すると駒台ありになる |
-| `--script cursive/regular/auto` | cursive は毛筆系3書体から選び、「と」を独自の連綿した筆跡で描く。regular はフォントの字形をそのまま使う |
-| `--promoted black/red/auto` | 成駒の文字色。auto は約37%が黒 |
+| `--board flat` / `folding` | 平盤または中央が浮いた二つ折り盤。未指定なら抽選 |
+| `--stands none` / `present` / `ordered` / `messy` | 駒台なし、駒台ありで配置を抽選、駒台に整列、駒台に散らす。未指定なら有無から抽選 |
+| `--tokin original` / `cursive` | 「と」に書体本来の字形または手描きの崩し字を使用。未指定なら Yuji 系でのみ手描きも抽選 |
+| `--promoted-color black` / `red` | 成駒の色。未指定なら写真は黒、TTF は黒または朱を抽選 |
+| `--full` | 持ち駒まで画角に収める。未指定なら持ち駒が切れることがある。物体による遮蔽は別途発生しうる |
+| `--size 1280x960` | 幅×高さ。縦長にも対応 |
+| `--samples 12` | Cycles のサンプル数。試作は4、細線や影の品質を重視する場合は24以上が目安 |
+| `--lens-k` | -0.12〜0.30。負で糸巻き型、正で樽型、0で湾曲なし。未指定なら抽選 |
+
+手指や人物、部屋全体は描画していません。成駒と持ち駒の有無は局面で決まります。写真の成銀・成桂・成香はそれぞれ別の「金」の崩し字です。駒種の識別には `pieces[].symbol` を使います。
 
 ## ラベル
 
@@ -52,29 +76,11 @@ uv run python validate.py out/train --full
 
 全座標にはレンズ歪みを適用済みです。lens_k は画像中心を原点、半対角長を1として、出力座標 p から元の座標へ p × (1 + k |p|²) / (1 + max(k, 0)) で戻す係数です。湾曲や折れ目があると四隅だけの射影変換では盤全体を補正できません。
 
-validate.py は画像の読み込み、寸法、SFEN と全駒ラベルの一致、交点配列の形と四隅、画角を検査します。画像を認識して文字を検証する機能はありません。
-
-## 追加サンプルの再生成
-
-```sh
-uv run python generate.py --fold yes --stand-layout messy --script cursive --promoted black --lens-k .23 --full --seed 0 --out out/variants --samples 10
-uv run python generate.py --fold yes --stands no --script cursive --promoted red --lens-k -.1 --seed 3 --out out/variants --samples 10
-uv run python generate.py --fold yes --stand-layout messy --script cursive --promoted black --lens-k .3 --seed 11 --out out/variants --samples 10
-uv run python validate.py out/variants
-uv run python -m unittest
-```
-
-## 初版サンプルの再生成
-
-samples の12枚は初版 582310f で生成しました。現在の版は抽選順が変わっています。
-
-```sh
-uv run python generate.py --out out/demo --width 1200 --height 960 --count 6 --samples 10 --full
-uv run python generate.py --out out/demo --width 1200 --height 960 --count 6 --samples 8 --seed 6
-uv run python validate.py out/demo
-```
+`validate` は画像の読み込み、寸法、SFEN と全駒ラベルの一致、交点配列の形と四隅、画角を検査します。画像を認識して文字を検証する機能はありません。
 
 ## 同梱素材
+
+駒の9書体は、写真から抽出した字形を1ビットの白黒マスクとして同梱しています。元写真は含みません。`shogi_synth/assets/pieces` の各 PNG は左上から横5面ずつ、王・玉・飛・角・金／銀・桂・香・歩・龍／馬・成銀・成桂・成香・と の順です。`sizes.json` に駒の相対寸法を収録し、木目・照明・背景は描画時に合成します。
 
 - [Poly Haven](https://polyhaven.com/license) の CC0 テクスチャ。assets の各 JPG の拡張子を除いた名前が素材 ID です。取得元は https://polyhaven.com/a/ に ID を続けたページです。
 - [Google Fonts](https://github.com/google/fonts/tree/main/ofl) の Yuji Boku、Yuji Mai、Yuji Syuku、Shippori Mincho。各書体の SIL Open Font License と著作権表記を assets に同梱しています。

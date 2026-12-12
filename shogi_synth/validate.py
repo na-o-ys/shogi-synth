@@ -1,9 +1,7 @@
 """Check consistency of a generated dataset without loading Blender."""
 
-import argparse
 import json
 from collections import Counter
-from pathlib import Path
 
 import shogi
 from PIL import Image
@@ -47,11 +45,7 @@ def check(path, full):
     return len(pieces)
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("directory", type=Path)
-    parser.add_argument("--full", action="store_true")
-    args = parser.parse_args()
+def validate(args):
     files = sorted(args.directory.glob("*.json"))
     assert files and {p.stem for p in files} == {
         p.stem for p in args.directory.glob("*.jpg")
@@ -63,7 +57,3 @@ def main():
         except AssertionError as exc:
             raise ValueError(f"Invalid data: {path}") from exc
     print(f"OK: {len(files)} images, {total} pieces")
-
-
-if __name__ == "__main__":
-    main()

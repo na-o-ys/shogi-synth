@@ -1,15 +1,93 @@
+import json
 import math
 import random
+import subprocess
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
+import shogi
 from PIL import Image
 
-from optics import Lens
-from positions import hand_slots
+from shogi_synth.cli import parse_args
+from shogi_synth.optics import Lens
+from shogi_synth.piece_sets import SETS, dimensions, key_for, load_set
+from shogi_synth.positions import hand_slots
+
+
+class CommandLine(unittest.TestCase):
+    def test_font_pool(self):
+        def pool(*options):
+            return parse_args(["generate", "out", *options]).fonts
+
+        photo = pool("--font-source", "photo")
+        ttf = pool("--font-source", "ttf")
+        self.assertEqual((len(photo), len(ttf)), (9, 4))
+        self.assertEqual(len(set(pool())), 13)
+        self.assertCountEqual(pool(), photo + ttf)
+        self.assertEqual(pool("--tokin", "cursive"), pool())
+        self.assertEqual(
+            pool("--font", "水無瀬", "--font", "YujiMai", "--font", "水無瀬"),
+            ("水無瀬", "YujiMai"),
+        )
+
+    def test_photo_with_custom_tokin(self):
+        with TemporaryDirectory() as tmp:
+            subprocess.run(
+                [
+                    "shogi-synth",
+                    "generate",
+                    tmp,
+                    "--font",
+                    "錦旗",
+                    "--tokin",
+                    "cursive",
+                    "--sfen",
+                    "4k4/9/9/9/4+P4/9/9/9/4K4 b - 1",
+                    "--samples",
+                    "1",
+                    "--size",
+                    "320x240",
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            data = json.loads((Path(tmp) / "000000000.json").read_text())
+            self.assertEqual(data["style"]["font"], "錦旗")
+            self.assertTrue(data["style"]["cursive"])
+            self.assertIn("+P", [piece["symbol"] for piece in data["pieces"]])
+
+    def test_sfen_count(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "positions.txt"
+            path.write_text((shogi.Board().sfen() + "\n\n") * 2)
+            args = ["generate", "out", "--sfen-file", str(path)]
+            self.assertEqual(parse_args(args).count, 2)
+            self.assertEqual(parse_args([*args, "-n", "5"]).count, 5)
 
 
 class Variants(unittest.TestCase):
+    def test_photographed_pieces(self):
+        self.assertEqual(len(SETS), 9)
+        for name in SETS:
+            faces = load_set(name)
+            self.assertEqual(len(faces), 15)
+            for mask in faces.values():
+                self.assertEqual(set(np.unique(mask)), {0, 255})
+            self.assertEqual(len({mask.tobytes() for mask in faces.values()}), 15)
+            for owner in (shogi.BLACK, shogi.WHITE):
+                for kind in range(1, 15):
+                    piece = shogi.Piece(kind, owner)
+                    mask = faces[key_for(piece)]
+                    coverage = np.mean(np.asarray(mask) > 128)
+                    self.assertTrue(0.01 < coverage < 0.45, (name, piece, coverage))
+                    width, height = dimensions(name, piece)
+                    self.assertTrue(0.55 < width <= 0.9 and 0.7 < height < 1.05)
+                    if kind > 8:
+                        front = shogi.Piece.from_symbol(piece.symbol()[1:])
+                        self.assertEqual(dimensions(name, front), (width, height))
+
     def test_warp_matches_labels(self):
         for w, h in [(320, 241), (241, 320)]:
             for k in (-0.12, 0, 0.3):

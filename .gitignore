@@ -3,3 +3,9 @@ __pycache__/
 out/
 .DS_Store
 .draft-renders/
+
+# Local reference photographs
+/shogi_synth/assets/pieces/*
+!/shogi_synth/assets/pieces/*.png
+!/shogi_synth/assets/pieces/sizes.json
+/assets/pieces/*.jpg
