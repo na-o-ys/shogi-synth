@@ -16,6 +16,38 @@ from shogi_synth.piece_sets import SETS, dimensions, key_for, load_set
 from shogi_synth.positions import hand_slots
 
 
+class PromotedPieces(unittest.TestCase):
+    def test_ttf_gold_faces(self):
+        from shogi_synth import generate
+
+        board = shogi.Board("4k4/9/1+S1+N1+L3/9/4G4/9/1+s1+n1+l3/9/4K4 b - 1")
+        for seed, double, red in [(0, True, False), (2, False, True)]:
+            with self.subTest(seed=seed), TemporaryDirectory() as tmp:
+                generate.bpy.ops.wm.read_factory_settings(use_empty=True)
+                args = parse_args(["generate", tmp, "--font", "YujiBoku"])
+                _, labels, style = generate.build(
+                    random.Random(seed), board, Path(tmp), args, seed
+                )
+                self.assertEqual((style["two_char"], style["red"]), (double, red))
+                masks = load_set(style["gold_set"])
+                color = (170, 32, 14) if red else (21, 13, 9)
+                seen = []
+                for i, (_, label) in enumerate(labels):
+                    symbol = label["symbol"]
+                    if symbol == "G":
+                        self.assertEqual(label["text"], "金将" if double else "金")
+                    if not symbol.startswith("+"):
+                        continue
+                    seen.append(symbol)
+                    self.assertEqual(label["text"], "金")
+                    mask = np.asarray(masks[symbol.upper()]) == 255
+                    with Image.open(Path(tmp) / f"p{i}.png") as face:
+                        np.testing.assert_array_equal(
+                            np.all(np.asarray(face) == color, axis=2), mask
+                        )
+                self.assertCountEqual(seen, ["+S", "+N", "+L", "+s", "+n", "+l"])
+
+
 class CommandLine(unittest.TestCase):
     def test_font_pool(self):
         def pool(*options):

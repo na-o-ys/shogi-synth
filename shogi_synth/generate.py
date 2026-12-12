@@ -13,7 +13,7 @@ from mathutils import Matrix, Vector
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from .optics import Lens
-from .piece_sets import TTF, dimensions, key_for, load_set
+from .piece_sets import SETS, TTF, dimensions, key_for, load_set
 from .positions import DX, DY, WIDTHS, X, Y, hand_slots, position
 
 ASSETS = Path(__file__).resolve().parent / "assets"
@@ -29,9 +29,9 @@ TWO = [
     "飛車",
     "玉将",
     "と",
-    "成香",
-    "成桂",
-    "成銀",
+    "金",
+    "金",
+    "金",
     "龍馬",
     "龍王",
 ]
@@ -192,7 +192,7 @@ def teacup(rng, x, y):
             poly.use_smooth = True
 
 
-def build(rng, board, tmp, args):
+def build(rng, board, tmp, args, seed):
     stands = args.stands
     folded = args.board == "folding" or (args.board is None and rng.random() < 0.28)
     floor = rng.choice(sorted(ASSETS.glob("*.jpg")))
@@ -327,18 +327,20 @@ def build(rng, board, tmp, args):
             )
     name = rng.choice(args.fonts)
     if name in TTF:
-        masks = None
+        # Keep the scene RNG unchanged and use one matching set for all three faces.
+        gold_set = random.Random(f"gold:{seed}").choice(tuple(SETS))
         font = ImageFont.truetype(TTF[name], 320)
         double, red = rng.choice([True, False]), rng.random() < 0.63
         bold = rng.randint(0, 6)
     else:
-        masks = load_set(name)
+        gold_set = name
         bold = 3  # Brush weight when overriding a photographed tokin.
         double = name != "一字駒"
         red = False
+    masks = load_set(gold_set)
     cursive = args.tokin == "cursive" or (
         args.tokin is None
-        and masks is None
+        and name in TTF
         and name.startswith("Yuji")
         and rng.random() < 0.35
     )
@@ -366,7 +368,8 @@ def build(rng, board, tmp, args):
     labels = []
     for i, (p, sq, x, y, z, a) in enumerate(placements):
         k = p.piece_type
-        chars = (TWO if double else shogi.PIECE_JAPANESE_SYMBOLS)[k]
+        gold = k in (shogi.PROM_LANCE, shogi.PROM_KNIGHT, shogi.PROM_SILVER)
+        chars = "金" if gold else (TWO if double else shogi.PIECE_JAPANESE_SYMBOLS)[k]
         if k == 8 and p.color == 1:
             chars = chars.replace("玉", "王")
         color = (170, 32, 14) if k > 8 and red else (21, 13, 9)
@@ -374,15 +377,13 @@ def build(rng, board, tmp, args):
         face = stock.crop((u, v, u + 256, v + 256))
         if cursive and k == shogi.PROM_PAWN:
             tokin(face, color, bold)
-        elif masks is not None:
+        elif gold or name in SETS:
             face.paste(color, (0, 0, 256, 256), masks[key_for(p)])
-            if k in (shogi.PROM_LANCE, shogi.PROM_KNIGHT, shogi.PROM_SILVER):
-                chars = "金"
         else:
             ink(face, font, chars, color, bold)
         path = tmp / f"p{i}.png"
         face.save(path)
-        if masks is not None:
+        if name in SETS:
             width, length = dimensions(name, p)
             b, l = width * size, length * size
         else:
@@ -439,7 +440,8 @@ def build(rng, board, tmp, args):
             "cursive": cursive,
             "plastic": plastic,
             "font": name,
-            "font_source": "ttf" if masks is None else "photo",
+            "gold_set": gold_set,
+            "font_source": "ttf" if name in TTF else "photo",
             "two_char": double,
             "red": red,
             "piece_scale": size,
@@ -562,7 +564,7 @@ def render(args, seed, tmp, sfen):
     scene.render.image_settings.file_format = "PNG"
     scene.render.image_settings.color_mode = "RGB"
     scene.render.filepath = str(tmp / "frame.png")
-    z, labels, style = build(rng, board, tmp, args)
+    z, labels, style = build(rng, board, tmp, args, seed)
     k = args.lens_k
     if k is None:
         k = rng.choice(
