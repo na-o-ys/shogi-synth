@@ -1,0 +1,548 @@
+import argparse
+import json
+import math
+import os
+import random
+import tempfile
+from pathlib import Path
+
+import bpy
+import numpy as np
+import shogi
+from bpy_extras.object_utils import world_to_camera_view
+from mathutils import Vector
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+
+from positions import DX, DY, WIDTHS, X, Y, hand_slots, position
+
+ASSETS = Path(__file__).resolve().parent / "assets"
+FONTS = sorted(ASSETS.glob("*.ttf"))
+GRAINS = ["fine_grained_wood", "kitchen_wood", "lacquered_cherry_wood", "plywood"]
+TWO = [
+    "",
+    "歩兵",
+    "香車",
+    "桂馬",
+    "銀将",
+    "金将",
+    "角行",
+    "飛車",
+    "玉将",
+    "と",
+    "成香",
+    "成桂",
+    "成銀",
+    "龍馬",
+    "龍王",
+]
+
+
+def material(path, rough=0.47):
+    mat = bpy.data.materials.new(path.stem)
+    mat.use_nodes = True
+    nodes = mat.node_tree.nodes
+    shader = nodes.get("Principled BSDF")
+    shader.inputs["Roughness"].default_value = rough
+    tex = nodes.new("ShaderNodeTexImage")
+    tex.image = bpy.data.images.load(str(path), check_existing=True)
+    mat.node_tree.links.new(tex.outputs["Color"], shader.inputs["Base Color"])
+    return mat
+
+
+def prism(name, xy, heights, mat, bevel, repeat=1, offset=(0, 0)):
+    n = len(xy)
+    vertices = [(x, y, 0) for x, y in xy] + [
+        (x, y, z) for (x, y), z in zip(xy, heights)
+    ]
+    faces = [tuple(reversed(range(n))), tuple(range(n, 2 * n))]
+    for i in range(n):
+        j = (i + 1) % n
+        faces.append((i, j, j + n, i + n))
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(vertices, [], faces)
+    uv = mesh.uv_layers.new()
+    w, h = -2 * xy[0][0], -2 * xy[0][1]
+    for face in mesh.polygons:
+        for index in face.loop_indices:
+            v = mesh.loops[index].vertex_index
+            x, y, z = vertices[v]
+            if face.index < 2:
+                u, t = x / w + 0.5, y / h + 0.5
+            else:
+                u, t = 0.5 + 0.8 * (x / w + y / h) / 2, 0.01 + 0.05 * z / max(heights)
+            uv.data[index].uv = (u * repeat + offset[0], t * repeat + offset[1])
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(obj)
+    mesh.materials.append(mat)
+    if bevel:
+        mod = obj.modifiers.new("Rounded edges", "BEVEL")
+        mod.width, mod.segments = bevel, 3
+        obj.modifiers.new("Normals", "WEIGHTED_NORMAL")
+    return obj
+
+
+def box(name, x, y, z, w, h, d, mat, bevel=0.035, **kwargs):
+    poly = [(-w / 2, -h / 2), (w / 2, -h / 2), (w / 2, h / 2), (-w / 2, h / 2)]
+    obj = prism(name, poly, [d] * 4, mat, bevel, **kwargs)
+    obj.location = (x, y, z)
+    return obj
+
+
+def grain(rng, source, color, size):
+    gray = Image.open(ASSETS / (source + ".jpg")).convert("L")
+    if rng.random() < 0.5:
+        gray = gray.transpose(Image.Transpose.ROTATE_90)
+    gray = ImageOps.autocontrast(gray, cutoff=1).resize((size, size))
+    contrast = rng.uniform(0.09, 0.24)
+    lut = [min(255, round(c + (i - 128) * contrast)) for c in color for i in range(256)]
+    return gray.point(lut, "RGB")
+
+
+def ink(im, font, chars, color, bold):
+    for i, ch in enumerate(chars):
+        mask = Image.new("L", (420, 420))
+        ImageDraw.Draw(mask).text(
+            (210, 210), ch, 255, font=font, anchor="mm", stroke_width=bold
+        )
+        mask = mask.crop(mask.getbbox())
+        if len(chars) == 1:
+            rect = (46, 55, 210, 224)
+        elif i == 0:
+            rect = (61, 39, 195, 137)
+        else:
+            rect = (48, 143, 208, 237)
+        x, y, r, b = rect
+        im.paste(color, rect, mask.resize((r - x, b - y), Image.Resampling.LANCZOS))
+
+
+def teacup(rng, x, y):
+    # Turn a ceramic profile around its vertical axis, with a recessed tea surface.
+    r = rng.uniform(1.22, 1.66)
+    h = rng.uniform(2.6, 3.8)
+    profile = [
+        (0.01, 0),
+        (0.57, 0),
+        (0.59, 0.08),
+        (0.75, 0.13),
+        (0.91, 0.31),
+        (0.98, 0.68),
+        (1, 0.99),
+        (0.98, 1),
+        (0.92, 1),
+        (0.9, 0.98),
+        (0.88, 0.75),
+        (0.84, 0.56),
+        (0.01, 0.56),
+    ]
+    n = 64
+    verts = [
+        (r * a * math.cos(i * math.tau / n), r * a * math.sin(i * math.tau / n), b * h)
+        for a, b in profile
+        for i in range(n)
+    ]
+    faces = [
+        (j * n + i, j * n + (i + 1) % n, (j + 1) * n + (i + 1) % n, (j + 1) * n + i)
+        for j in range(len(profile) - 1)
+        for i in range(n)
+    ]
+    mesh = bpy.data.meshes.new("Tea")
+    mesh.from_pydata(verts, [], faces)
+    cup = bpy.data.objects.new("Tea", mesh)
+    bpy.context.collection.objects.link(cup)
+    cup.location = (x, y, 0)
+    glaze = rng.choice(
+        [(0.7, 0.66, 0.58), (0.04, 0.09, 0.13), (0.16, 0.25, 0.18), (0.08, 0.04, 0.02)]
+    )
+    for rgb in [glaze, (0.085, 0.05, 0.008)]:
+        mat = bpy.data.materials.new("Ceramic")
+        mat.use_nodes = True
+        bsdf = mat.node_tree.nodes.get("Principled BSDF")
+        bsdf.inputs["Base Color"].default_value = (*rgb, 1)
+        bsdf.inputs["Roughness"].default_value = 0.19
+        mesh.materials.append(mat)
+    for poly in mesh.polygons:
+        if poly.index >= len(faces) - n:
+            poly.material_index = 1
+        else:
+            poly.use_smooth = True
+
+
+def build(rng, board, tmp, stands):
+    floor = rng.choice(sorted(ASSETS.glob("*.jpg")))
+    ground = box(
+        "Surface",
+        0,
+        0,
+        -0.2,
+        120,
+        120,
+        0.2,
+        material(floor, 0.64),
+        0,
+        repeat=rng.uniform(2, 5),
+        offset=(rng.random(), rng.random()),
+    )
+    ground.rotation_euler.z = rng.uniform(-1.6, 1.6)
+    margin = rng.uniform(0.16, 0.43)
+    w, h = 2 * (X + margin), 2 * (Y + margin)
+    thick = rng.choice([0.065, 0.22, 0.47, 0.72, 1.1, 1.65, 2.4])
+    source = rng.choice(GRAINS)
+    base = rng.choice(
+        [
+            (223, 168, 98),
+            (239, 199, 131),
+            (210, 146, 77),
+            (232, 183, 96),
+            (191, 122, 63),
+            (229, 201, 156),
+        ]
+    )
+    if thick < 0.3 and rng.random() < 0.55:
+        source = "mat"
+        base = rng.choice(
+            [(204, 179, 117), (220, 209, 171), (185, 187, 138), (241, 187, 106)]
+        )
+        wood = Image.new("RGB", (2048, 2048), base)
+    else:
+        wood = grain(rng, source, base, 2048)
+    wood.save(tmp / "plain.png")
+    plain = material(tmp / "plain.png")
+    draw = ImageDraw.Draw(wood)
+    line = rng.randint(3, 6)
+    black = rng.choice([(28, 16, 8), (49, 26, 10), (18, 16, 13)])
+
+    def pixel(x, y):
+        return round((0.5 + x / w) * 2048), round((0.5 - y / h) * 2048)
+
+    for i in range(10):
+        x, y = i * DX - X, i * DY - Y
+        draw.line([pixel(x, Y), pixel(x, -Y)], black, line)
+        draw.line([pixel(X, y), pixel(-X, y)], black, line)
+    for x in (-1.5, 1.5):
+        for y in (-1.65, 1.65):
+            u, v = pixel(x, y)
+            draw.ellipse((u - 11, v - 11, u + 11, v + 11), black)
+    if thick < 0.5 and rng.random() < 0.6:
+        draw.line([(0, 1024), (2047, 1024)], (100, 65, 34), 3)
+    wood.save(tmp / "grid.png")
+    slab = box(
+        "Board",
+        0,
+        0,
+        0,
+        w,
+        h,
+        thick,
+        material(tmp / "grid.png", rng.uniform(0.31, 0.65)),
+        min(0.035, thick * 0.25),
+    )
+    slab.data.materials.append(plain)
+    for poly in slab.data.polygons:
+        if poly.index != 1:
+            poly.material_index = 1
+    stand = rng.choice([True, False]) if stands == "auto" else stands == "yes"
+    placements = []
+    for sq in shogi.SQUARES:
+        p = board.piece_at(sq)
+        if p:
+            placements.append(
+                (
+                    p,
+                    shogi.SQUARE_NAMES[sq],
+                    (sq % 9 - 4) * DX + rng.uniform(-0.03, 0.03),
+                    (4 - sq // 9) * DY + rng.uniform(-0.042, 0.042),
+                    thick,
+                    rng.gauss(0, 0.039),
+                )
+            )
+    for player, hand in enumerate(board.pieces_in_hand):
+        pieces = sorted(hand.elements())
+        cx, cy, length, points = hand_slots(rng, len(pieces), stand, 1 - 2 * player, w)
+        if stand:
+            box(
+                "Komadai",
+                cx,
+                cy,
+                0,
+                length,
+                length,
+                max(0.12, thick * 0.87),
+                plain,
+                0.035,
+            )
+        for kind, (x, y, a) in zip(pieces, points):
+            placements.append(
+                (
+                    shogi.Piece(kind, player),
+                    None,
+                    x,
+                    y,
+                    max(0.12, thick * 0.87) if stand else 0,
+                    a,
+                )
+            )
+    font_path = rng.choice(FONTS)
+    font = ImageFont.truetype(font_path, 320)
+    double, red = rng.choice([True, False]), rng.random() < 0.63
+    bold = rng.randint(0, 6)
+    size = rng.uniform(0.89, 1.025)
+    depth = rng.uniform(0.22, 0.36)
+    shoulder = rng.uniform(0.285, 0.35)
+    taper = rng.uniform(0.34, 0.395)
+    tint = rng.choice(
+        [
+            (251, 220, 154),
+            (238, 202, 130),
+            (225, 167, 88),
+            (255, 238, 198),
+            (208, 146, 80),
+        ]
+    )
+    plastic = rng.random() < 0.17
+    stock = (
+        Image.new("RGB", (1536, 1536), (249, 232, 182))
+        if plastic
+        else grain(rng, rng.choice(GRAINS), tint, 1536)
+    )
+    labels = []
+    for i, (p, sq, x, y, z, a) in enumerate(placements):
+        k = p.piece_type
+        chars = (TWO if double else shogi.PIECE_JAPANESE_SYMBOLS)[k]
+        if k == 8 and p.color == 1:
+            chars = chars.replace("玉", "王")
+        color = (170, 32, 14) if k > 8 and red else (21, 13, 9)
+        u, v = rng.randrange(1280), rng.randrange(1280)
+        face = stock.crop((u, v, u + 256, v + 256))
+        ink(face, font, chars, color, bold)
+        path = tmp / f"p{i}.png"
+        face.save(path)
+        b = WIDTHS[k if k <= 8 else (k - 8 if k < 13 else k - 7)] * size
+        l = 0.96 * size + 0.55 * (b - 0.88 * size)
+        xy = [
+            (-b / 2, -l / 2),
+            (b / 2, -l / 2),
+            (b * taper, l * shoulder),
+            (0, l / 2),
+            (-b * taper, l * shoulder),
+        ]
+        heights = [depth * (0.86 - 0.28 * y / l) for _, y in xy]
+        obj = prism(
+            chars, xy, heights, material(path, 0.24 if plastic else 0.41), 0.013
+        )
+        obj.location = (x, y, z)
+        obj.rotation_euler.z = a + math.pi * p.color
+        labels.append(
+            (
+                obj,
+                {
+                    "square": sq,
+                    "owner": "bw"[p.color],
+                    "symbol": p.symbol(),
+                    "text": chars,
+                },
+            )
+        )
+    if rng.random() < 0.45:
+        side = rng.choice([-1, 1])
+        teacup(
+            rng, -side * (w / 2 + rng.uniform(1.8, 3.6)), -side * rng.uniform(3.6, 6.3)
+        )
+    return (
+        thick,
+        labels,
+        {
+            "surface": floor.stem,
+            "wood": source,
+            "board_rgb": base,
+            "board_size": [w, h, thick],
+            "stands": stand,
+            "plastic": plastic,
+            "font": font_path.stem,
+            "two_char": double,
+            "red": red,
+            "piece_scale": size,
+        },
+    )
+
+
+def camera(scene, rng, z, style, labels, full):
+    data = bpy.data.cameras.new("Phone")
+    cam = bpy.data.objects.new("Phone", data)
+    scene.collection.objects.link(cam)
+    scene.camera = cam
+    data.lens = rng.uniform(25, 54)
+    data.clip_end = 300
+    tilt = math.radians(rng.uniform(3, 52))
+    az = rng.uniform(-0.65, 0.65) + rng.choice(
+        [0, 0, math.pi, rng.uniform(-math.pi, math.pi)]
+    )
+    direction = Vector(
+        (math.sin(tilt) * math.sin(az), -math.sin(tilt) * math.cos(az), math.cos(tilt))
+    )
+    target = Vector((rng.uniform(-0.72, 0.72), rng.uniform(-0.72, 0.72), z))
+    cam.rotation_euler = (-direction).to_track_quat("-Z", "Y").to_euler()
+    cam.rotation_euler.rotate_axis("Z", rng.uniform(-0.18, 0.18))
+
+    def project(point):
+        p = world_to_camera_view(scene, cam, Vector(point))
+        return [
+            round(p.x * scene.render.resolution_x, 3),
+            round((1 - p.y) * scene.render.resolution_y, 3),
+        ]
+
+    def corners(x, y):
+        return [project((a, b, z)) for a, b in [(-x, y), (x, y), (x, -y), (-x, -y)]]
+
+    w, h, _ = style["board_size"]
+    fill = rng.uniform(0.54, 0.99)
+    extra = []
+    if full:
+        fill = rng.uniform(0.8, 0.97)
+        bpy.context.view_layer.update()
+        for obj in scene.objects:
+            if (
+                obj.type == "MESH"
+                and obj.name != "Surface"
+                and not obj.name.startswith("Tea")
+            ):
+                extra.extend(obj.matrix_world @ Vector(v) for v in obj.bound_box)
+    distance = 16
+    for _ in range(9):
+        cam.location = target + direction * distance
+        bpy.context.view_layer.update()
+        extent = max(
+            abs(v / s - 0.5) * 2
+            for point in corners(w / 2, h / 2) + [project(v) for v in extra]
+            for v, s in zip(
+                point, (scene.render.resolution_x, scene.render.resolution_y)
+            )
+        )
+        distance *= (extent / fill) ** 0.72
+    pieces = []
+    for obj, label in labels:
+        label["top"] = [
+            project(obj.matrix_world @ v.co) for v in list(obj.data.vertices)[5:]
+        ]
+        label["inside_frame"] = all(
+            0 <= x < scene.render.resolution_x and 0 <= y < scene.render.resolution_y
+            for x, y in label["top"]
+        )
+        pieces.append(label)
+    return {
+        "board": corners(w / 2, h / 2),
+        "grid": corners(X, Y),
+        "pieces": pieces,
+        "tilt_deg": math.degrees(tilt),
+        "lens_mm": data.lens,
+        "intersections": [
+            [project(((i - 4.5) * DX, (4.5 - j) * DY, z)) for i in range(10)]
+            for j in range(10)
+        ],
+    }
+
+
+def render(args, seed, tmp, sfen):
+    rng = random.Random(seed)
+    board = position(rng, sfen, args.plies)
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    scene.render.engine = "CYCLES"
+    scene.cycles.samples = args.samples
+    scene.cycles.seed = seed % 1000000
+    scene.cycles.max_bounces = 4
+    scene.cycles.use_denoising = True
+    scene.render.resolution_percentage = 100
+    scene.render.resolution_x, scene.render.resolution_y = args.width, args.height
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.image_settings.color_mode = "RGB"
+    scene.render.filepath = str(tmp / "frame.png")
+    z, labels, style = build(rng, board, tmp, args.stands)
+    meta = camera(scene, rng, z, style, labels, args.full)
+    scene.world = bpy.data.worlds.new("Ambient")
+    scene.world.color = (rng.uniform(0.14, 0.52),) * 3
+    light = bpy.data.lights.new("Window", "AREA")
+    light.energy = rng.uniform(1800, 4700)
+    light.size = rng.uniform(3, 13)
+    light.color = rng.choice(
+        [(1, 0.79, 0.56), (1, 0.91, 0.78), (0.85, 0.92, 1), (1, 1, 1)]
+    )
+    lamp = bpy.data.objects.new("Window", light)
+    scene.collection.objects.link(lamp)
+    lamp.location = (rng.uniform(-11, 11), rng.uniform(-10, 10), rng.uniform(10, 19))
+    lamp.rotation_euler = (
+        (Vector((0, 0, z)) - lamp.location).to_track_quat("-Z", "Y").to_euler()
+    )
+    scene.view_settings.view_transform = "AgX"
+    scene.view_settings.look = "AgX - Medium High Contrast"
+    scene.view_settings.exposure = rng.uniform(-1.1, 0.45)
+    bpy.ops.render.render(write_still=True)
+    im = Image.open(tmp / "frame.png").convert("RGB")
+    sigma = rng.uniform(0, 0.62)
+    noise = rng.uniform(0.4, 3.4)
+    quality = rng.randint(81, 98)
+    pixels = np.asarray(im.filter(ImageFilter.GaussianBlur(sigma)), dtype=np.float32)
+    pixels += np.random.default_rng(seed).normal(0, noise, pixels.shape)
+    Image.fromarray(pixels.clip(0, 255).astype("uint8")).save(
+        tmp / "frame.jpg", quality=quality
+    )
+    meta.update(
+        seed=seed,
+        sfen=board.sfen(),
+        style=style,
+        width=args.width,
+        height=args.height,
+        exposure=scene.view_settings.exposure,
+        blur=sigma,
+        noise=noise,
+        jpeg_quality=quality,
+    )
+    (tmp / "frame.json").write_text(
+        json.dumps(meta, ensure_ascii=False, indent=2) + "\n"
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--out", type=Path, default=Path("out"))
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--count", type=int, default=1)
+    parser.add_argument("--samples", type=int, default=12)
+    parser.add_argument("--width", type=int, default=1280)
+    parser.add_argument("--height", type=int, default=960)
+    parser.add_argument(
+        "--full", action="store_true", help="Frame both hands and the board"
+    )
+    parser.add_argument("--stands", choices=["yes", "no", "auto"], default="auto")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--plies", type=int)
+    source.add_argument("--sfen")
+    source.add_argument("--sfen-file", type=Path)
+    args = parser.parse_args()
+    if (
+        min(args.count, args.samples, args.width, args.height) < 1
+        or min(args.seed, args.plies or 0) < 0
+    ):
+        parser.error("Invalid size, count, seed, plies or samples")
+    positions = [args.sfen]
+    if args.sfen_file:
+        positions = [
+            s.strip() for s in args.sfen_file.read_text().splitlines() if s.strip()
+        ]
+        if not positions:
+            parser.error("Empty SFEN file")
+    args.out.mkdir(parents=True, exist_ok=True)
+    for i in range(args.count):
+        seed = args.seed + i
+        dest = args.out / f"{seed:09d}"
+        if any(dest.with_suffix(ext).exists() for ext in [".jpg", ".json"]):
+            raise FileExistsError(dest)
+        with tempfile.TemporaryDirectory(dir=args.out.resolve()) as d:
+            tmp = Path(d)
+            render(args, seed, tmp, positions[i % len(positions)])
+            for ext in [".jpg", ".json"]:
+                os.replace(tmp / ("frame" + ext), dest.with_suffix(ext))
+        print(dest, flush=True)
+
+
+if __name__ == "__main__":
+    main()
