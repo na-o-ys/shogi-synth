@@ -73,9 +73,22 @@ def parse_args(argv=None):
         type=float,
         help="レンズ歪み（-0.12〜0.30、負は糸巻き型、正は樽型、0で無効）",
     )
+    gen.add_argument(
+        "--low-angle",
+        action="store_true",
+        help="仰角14〜22度、全方位、26mm相当の室内撮影",
+    )
+    gen.add_argument("--elevation", type=float, help="低位置撮影の仰角を固定（14〜22度）")
+    gen.add_argument("--azimuth", type=float, help="低位置撮影の方位を固定（先手側0度、右90度）")
     args = parser.parse_args(argv)
     if args.command != "generate":
         return args
+    if args.elevation is not None or args.azimuth is not None:
+        args.low_angle = True
+    if args.elevation is not None and not 14 <= args.elevation <= 22:
+        gen.error("--elevation は14〜22度で指定してください")
+    if args.azimuth is not None and not 0 <= args.azimuth < 360:
+        gen.error("--azimuth は0以上360未満の角度で指定してください")
     if args.font:
         args.fonts = tuple(dict.fromkeys(args.font))
     elif args.font_source:

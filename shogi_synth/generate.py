@@ -459,23 +459,59 @@ def surface(x, y, h, z, fold, side):
     )
 
 
-def camera(scene, rng, z, style, labels, full, lens):
+def room(cam, seed):
+    """Enclose the floor after framing so walls never affect the camera fit."""
+    rng = random.Random(f"room:{seed}")
+    radius = max(rng.uniform(26, 39), cam.location.length + 4)
+    ground = bpy.data.objects["Surface"]
+    scale = max(1, radius / 41)
+    ground.scale.x = ground.scale.y = scale
+    plaster = bpy.data.materials.new("Plaster")
+    plaster.use_nodes = True
+    shader = plaster.node_tree.nodes.get("Principled BSDF")
+    tint = rng.choice([(0.80, 0.72, 0.58), (0.55, 0.62, 0.56), (0.74, 0.75, 0.73)])
+    shader.inputs["Base Color"].default_value = (*tint, 1)
+    wood = material(ASSETS / rng.choice(["rosewood_veneer_02.jpg", "plywood.jpg"]))
+    height = 4 * radius
+    for side in range(4):
+        def panel(x, y, width, depth, high, mat):
+            obj = box("Room", x, y, 0, width, depth, high, mat, 0)
+            obj.rotation_euler.z = side * math.pi / 2
+            obj.location.rotate(obj.rotation_euler)
+
+        panel(0, radius + 0.5, 2 * radius + 2, 1, height, plaster)
+        panel(0, radius - 0.15, 2 * radius, 0.3, 1.8, wood)
+        for x in (-radius + 0.5, 0, radius - 0.5):
+            panel(x, radius - 0.24, 1, 0.48, height, wood)
+
+
+def camera(scene, rng, z, style, labels, full, lens, low=None):
     data = bpy.data.cameras.new("Phone")
     cam = bpy.data.objects.new("Phone", data)
     scene.collection.objects.link(cam)
     scene.camera = cam
-    data.lens = rng.uniform(25, 54)
     data.clip_end = 300
-    tilt = math.radians(rng.uniform(3, 52))
-    az = rng.uniform(-0.65, 0.65) + rng.choice(
-        [0, 0, math.pi, rng.uniform(-math.pi, math.pi)]
-    )
+    if low:
+        data.lens = 26
+        aspect = max(lens.width, lens.height) / min(lens.width, lens.height)
+        data.sensor_width = math.hypot(36, 24) / math.hypot(1, 1 / aspect)
+        elevation = rng.uniform(14, 22)
+        bearing = rng.uniform(0, 360)
+        tilt = math.radians(90 - (elevation if low.elevation is None else low.elevation))
+        az = math.radians(bearing if low.azimuth is None else low.azimuth)
+    else:
+        data.lens = rng.uniform(25, 54)
+        tilt = math.radians(rng.uniform(3, 52))
+        az = rng.uniform(-0.65, 0.65) + rng.choice(
+            [0, 0, math.pi, rng.uniform(-math.pi, math.pi)]
+        )
     direction = Vector(
         (math.sin(tilt) * math.sin(az), -math.sin(tilt) * math.cos(az), math.cos(tilt))
     )
     target = Vector((rng.uniform(-0.72, 0.72), rng.uniform(-0.72, 0.72), z))
     cam.rotation_euler = (-direction).to_track_quat("-Z", "Y").to_euler()
-    cam.rotation_euler.rotate_axis("Z", rng.uniform(-0.18, 0.18))
+    roll = 0.03 if low else 0.18
+    cam.rotation_euler.rotate_axis("Z", rng.uniform(-roll, roll))
 
     def project(point):
         p = world_to_camera_view(scene, cam, Vector(point))
@@ -543,6 +579,8 @@ def camera(scene, rng, z, style, labels, full, lens):
         "grid": corners(X, Y),
         "pieces": pieces,
         "tilt_deg": math.degrees(tilt),
+        "elevation_deg": 90 - math.degrees(tilt),
+        "azimuth_deg": math.degrees(az) % 360,
         "lens_mm": data.lens,
         "intersections": [
             [on_board((i - 4.5) * DX, (4.5 - j) * DY) for i in range(10)]
@@ -568,6 +606,8 @@ def render(args, seed, tmp, sfen):
     scene.render.filepath = str(tmp / "frame.png")
     z, labels, style = build(rng, board, tmp, args, seed)
     k = args.lens_k
+    if k is None and args.low_angle:
+        k = 0
     if k is None:
         k = rng.choice(
             [
@@ -578,7 +618,11 @@ def render(args, seed, tmp, sfen):
             ]
         )
     lens = Lens(args.width, args.height, k)
-    meta = camera(scene, rng, z, style, labels, args.full, lens)
+    if args.low_angle:
+        meta = camera(scene, rng, z, style, labels, args.full, lens, args)
+        room(scene.camera, seed)
+    else:
+        meta = camera(scene, rng, z, style, labels, args.full, lens)
     scene.world = bpy.data.worlds.new("Ambient")
     scene.world.color = (rng.uniform(0.14, 0.52),) * 3
     light = bpy.data.lights.new("Window", "AREA")
