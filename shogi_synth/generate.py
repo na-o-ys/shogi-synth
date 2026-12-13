@@ -14,7 +14,17 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from .optics import Lens
 from .piece_sets import SETS, TTF, dimensions, key_for, load_set
-from .positions import DX, DY, WIDTHS, X, Y, hand_slots, position
+from .positions import (
+    DX,
+    DY,
+    WIDTHS,
+    X,
+    Y,
+    dense_hand_slots,
+    hand_slots,
+    position,
+    rear_height,
+)
 
 ASSETS = Path(__file__).resolve().parent / "assets"
 GRAINS = ["fine_grained_wood", "kitchen_wood", "lacquered_cherry_wood", "plywood"]
@@ -192,8 +202,51 @@ def teacup(rng, x, y):
             poly.use_smooth = True
 
 
+def komadai(cx, cy, length, height, style, mat, slab, leg):
+    if style == "block":
+        box("Komadai", cx, cy, 0, length, length, height, mat)
+        return
+    gap = height - slab
+    box("Komadai", cx, cy, gap, length, length, slab, mat)
+    if style == "pedestal":
+        base = min(0.2, gap * 0.3)
+        box("Foot", cx, cy, 0, length * 0.72, length * 0.72, base, mat)
+        box("Post", cx, cy, base, length * 0.25, length * 0.25, gap - base, mat)
+        return
+    inset = length * 0.39
+    span = 2 * inset - leg
+    rail = min(0.13, gap * 0.22)
+    for sign in (-1, 1):
+        x, y = cx + sign * inset, cy + sign * inset
+        for end in (-1, 1):
+            box("Leg", x, cy + end * inset, 0, leg, leg, gap, mat, 0.02)
+        box("Rail", cx, y, gap * 0.32, span, 0.12, rail, mat, 0.012)
+        box("Rail", x, cy, gap * 0.32, 0.12, span, rail, mat, 0.012)
+
+
+def make_stands(slots, style, thick, plain, tmp, seed):
+    # Share one finish and construction without consuming the scene RNG.
+    rng = random.Random(f"stand:{seed}")
+    varied = style == "varied"
+    if varied:
+        style = rng.choice(["block", "legged", "pedestal"])
+    finish = plain
+    if (varied or style != "block") and rng.random() < 0.8:
+        color = rng.choice([(92, 53, 32), (116, 49, 31), (57, 37, 28)])
+        path = tmp / "stand.png"
+        grain(rng, rng.choice(GRAINS), color, 1024).save(path)
+        finish = material(path, rng.uniform(0.22, 0.44))
+    height = max(0.12 if style == "block" else 0.65, thick * 0.87)
+    slab, leg = rng.uniform(0.24, 0.36), rng.uniform(0.22, 0.32)
+    for cx, cy, length, _ in slots:
+        komadai(cx, cy, length, height, style, finish, slab, leg)
+    return style, height
+
+
 def build(rng, board, tmp, args, seed):
     stands = args.stands
+    if stands is None and args.stand_style != "block":
+        stands = "present"
     folded = args.board == "folding" or (args.board is None and rng.random() < 0.28)
     floor = rng.choice(sorted(ASSETS.glob("*.jpg")))
     ground = box(
@@ -297,34 +350,18 @@ def build(rng, board, tmp, args, seed):
                     rng.gauss(0, 0.039),
                 )
             )
-    for player, hand in enumerate(board.pieces_in_hand):
-        pieces = sorted(hand.elements())
-        cx, cy, length, points = hand_slots(
-            rng, len(pieces), stand, 1 - 2 * player, w, messy
-        )
-        if stand:
-            box(
-                "Komadai",
-                cx,
-                cy,
-                0,
-                length,
-                length,
-                max(0.12, thick * 0.87),
-                plain,
-                0.035,
-            )
-        for kind, (x, y, a) in zip(pieces, points):
-            placements.append(
-                (
-                    shogi.Piece(kind, player),
-                    None,
-                    x,
-                    y,
-                    max(0.12, thick * 0.87) if stand else 0,
-                    a,
-                )
-            )
+    hands = [sorted(hand.elements()) for hand in board.pieces_in_hand]
+    slots = []
+    pattern = None
+    if stands == "dense":
+        layout = "dense"
+        dense_rng = random.Random(f"dense:{seed}")
+        pattern = dense_rng.choice(["rows", "fan", "overlap"])
+    else:
+        layout = ("messy" if messy else "ordered") if stand else None
+        # Legacy layouts draw their positions before the font and scale.
+        for side, pieces in zip((1, -1), hands):
+            slots.append(hand_slots(rng, len(pieces), stand, side, w, messy))
     name = rng.choice(args.fonts)
     if name in TTF:
         # Keep the scene RNG unchanged and use one matching set for all three faces.
@@ -365,6 +402,38 @@ def build(rng, board, tmp, args, seed):
         if plastic
         else grain(rng, rng.choice(GRAINS), tint, 1536)
     )
+
+    def outline(p):
+        k = p.piece_type
+        if name in SETS:
+            width, length = dimensions(name, p)
+            b, l = width * size, length * size
+        else:
+            b = WIDTHS[k if k <= 8 else (k - 8 if k < 13 else k - 7)] * size
+            l = 0.96 * size + 0.55 * (b - 0.88 * size)
+        return [
+            (-b / 2, -l / 2),
+            (b / 2, -l / 2),
+            (b * taper, l * shoulder),
+            (0, l / 2),
+            (-b * taper, l * shoulder),
+        ]
+
+    if pattern:
+        for player, pieces in enumerate(hands):
+            shapes = [outline(shogi.Piece(k, player)) for k in pieces]
+            slots.append(dense_hand_slots(dense_rng, shapes, 1 - 2 * player, w, pattern))
+
+    style, height = None, 0
+    if stand:
+        style, height = make_stands(slots, args.stand_style, thick, plain, tmp, seed)
+    for player, (_, _, _, points) in enumerate(slots):
+        pieces = hands[player]
+        for kind, point in zip(pieces, points):
+            x, y, a = point[:3]
+            dz = point[3] if pattern else 0
+            placements.append((shogi.Piece(kind, player), None, x, y, height + dz, a))
+
     labels = []
     for i, (p, sq, x, y, z, a) in enumerate(placements):
         k = p.piece_type
@@ -383,22 +452,10 @@ def build(rng, board, tmp, args, seed):
             ink(face, font, chars, color, bold)
         path = tmp / f"p{i}.png"
         face.save(path)
-        if name in SETS:
-            width, length = dimensions(name, p)
-            b, l = width * size, length * size
-        else:
-            b = WIDTHS[k if k <= 8 else (k - 8 if k < 13 else k - 7)] * size
-            l = 0.96 * size + 0.55 * (b - 0.88 * size)
-        xy = [
-            (-b / 2, -l / 2),
-            (b / 2, -l / 2),
-            (b * taper, l * shoulder),
-            (0, l / 2),
-            (-b * taper, l * shoulder),
-        ]
+        xy = outline(p)
         # Rear thickness scales with the piece width. The underside lies flat.
-        rear = 0.335 * b
-        heights = [rear - (y + l / 2) * math.tan(math.radians(10)) for _, y in xy]
+        rear = rear_height(xy)
+        heights = [rear - (y - xy[0][1]) * math.tan(math.radians(10)) for _, y in xy]
         obj = prism(
             chars, xy, heights, material(path, 0.24 if plastic else 0.41), 0.013
         )
@@ -438,7 +495,9 @@ def build(rng, board, tmp, args, seed):
             "board_size": [w, h, thick],
             "stands": stand,
             "fold_deg": math.degrees(fold),
-            "stand_layout": ("messy" if messy else "ordered") if stand else None,
+            "stand_layout": layout,
+            "dense_pattern": pattern,
+            "stand_style": style,
             "cursive": cursive,
             "plastic": plastic,
             "font": name,

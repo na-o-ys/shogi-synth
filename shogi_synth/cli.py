@@ -65,8 +65,14 @@ def parse_args(argv=None):
     )
     style.add_argument(
         "--stands",
-        choices=["none", "ordered", "messy", "present"],
-        help="駒台なし、整列、乱雑、駒台ありで配置を抽選",
+        choices=["none", "ordered", "messy", "dense", "present"],
+        help="駒台なし、整列、乱雑、密集、駒台ありで配置を抽選",
+    )
+    style.add_argument(
+        "--stand-style",
+        choices=["block", "legged", "pedestal", "varied"],
+        default="block",
+        help="駒台の形状（既定は板状、四本足、一本足、抽選）",
     )
     gen.add_argument(
         "--lens-k",

@@ -80,7 +80,8 @@ uv run shogi-synth generate out/photo -n 20 --font-source photo
 | 引数 | 効果 |
 |---|---|
 | `--board flat` / `folding` | 平盤または中央が浮いた二つ折り盤。未指定なら抽選 |
-| `--stands none` / `present` / `ordered` / `messy` | 駒台なし、駒台ありで配置を抽選、駒台に整列、駒台に散らす。未指定なら有無から抽選 |
+| `--stands none` / `present` / `ordered` / `messy` / `dense` | 駒台なし、整列と乱雑から抽選、整列、乱雑、密集。未指定なら有無から抽選 |
+| `--stand-style block` / `legged` / `pedestal` / `varied` | 板状（既定）、四本足、一本足、3形状から抽選。板状以外の指定では濃い木目も抽選 |
 | `--tokin original` / `cursive` | 「と」に書体本来の字形または手描きの崩し字を使用。未指定なら Yuji 系でのみ手描きも抽選 |
 | `--promoted-color black` / `red` | 成駒の色。未指定なら写真は黒、TTF は黒または朱を抽選 |
 | `--full` | 持ち駒まで画角に収める。未指定なら持ち駒が切れることがある。物体による遮蔽は別途発生しうる |
@@ -92,9 +93,12 @@ uv run shogi-synth generate out/photo -n 20 --font-source photo
 | `--lens-k` | -0.12〜0.30。負で糸巻き型、正で樽型、0で湾曲なし。低位置撮影の既定値は0、それ以外は抽選 |
 
 ```sh
+uv run shogi-synth generate out/dense --stands dense --stand-style varied --full
 uv run shogi-synth generate out/low --low-angle --full -n 20
 uv run shogi-synth generate out/right --elevation 14 --azimuth 90 --full
 ```
+
+`--stands dense` では、駒種順に詰めた横列（`rows`）、扇形（`fan`）、一部の駒を重ねた配置（`overlap`）から画像ごとに選びます。`--stand-style legged`、`pedestal`、`varied` を単独で指定すると駒台を置きます。`--stands none` があればそちらを優先します。JSON の `style.stand_layout`、`style.dense_pattern`、`style.stand_style` に配置、密集パターン、実際の形状を記録します。該当しない項目は null です。
 
 低位置撮影では同じシードで角度を変えても局面・照明・背景は共通です。盤を画角に収めるため、カメラの距離は構図に合わせて変わります。手指や人物は描画していません。成駒と持ち駒の有無は局面で決まります。
 
