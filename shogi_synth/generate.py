@@ -283,24 +283,29 @@ def build(rng, board, tmp, args, seed):
     messy = stand and (
         stands == "messy" or (stands in (None, "present") and rng.random() < 0.52)
     )
+    # In a fixed scene, changing occupancy must not advance the RNG used for
+    # materials, camera and lighting. Keep the legacy stream for dataset renders.
+    fixed = getattr(args, "fixed_scene", False)
     placements = []
     for sq in shogi.SQUARES:
         p = board.piece_at(sq)
         if p:
+            jitter = random.Random(f"square:{seed}:{sq}") if fixed else rng
             placements.append(
                 (
                     p,
                     shogi.SQUARE_NAMES[sq],
-                    (sq % 9 - 4) * DX + rng.uniform(-0.03, 0.03),
-                    (4 - sq // 9) * DY + rng.uniform(-0.042, 0.042),
+                    (sq % 9 - 4) * DX + jitter.uniform(-0.03, 0.03),
+                    (4 - sq // 9) * DY + jitter.uniform(-0.042, 0.042),
                     thick,
-                    rng.gauss(0, 0.039),
+                    jitter.gauss(0, 0.039),
                 )
             )
     for player, hand in enumerate(board.pieces_in_hand):
         pieces = sorted(hand.elements())
         cx, cy, length, points = hand_slots(
-            rng, len(pieces), stand, 1 - 2 * player, w, messy
+            random.Random(f"hand:{seed}:{player}") if fixed else rng,
+            len(pieces), stand, 1 - 2 * player, w, messy
         )
         if stand:
             box(
