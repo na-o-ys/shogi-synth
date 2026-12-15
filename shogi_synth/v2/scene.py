@@ -181,30 +181,37 @@ def build(a, board, tmp):
                 rows = max(2, rows)
             if a.hand_layout == "columns":
                 rows = max(1, math.ceil(capacity / a.columns))
-            bh = pitch * rows + 0.86 + a.margin
-            outer_h = h + 2 * bh
-            im = art.panel(w, bh, dark)
-            im = art.write(
-                im,
-                -w / 2 + 1.5,
-                (-bh / 2 + 0.4) * (-1 if side and not flip else 1),
-                ("▲ 先手", "△ 後手")[side],
-                0.42,
-                "#ccf3df",
-                flip,
-            )
-            im = art.write(
-                im,
-                w / 2 - 1.48,
-                (-bh / 2 + 0.4) * (-1 if side and not flip else 1),
-                ("04:37", "05:00")[side],
-                0.48,
-                "white",
-                flip,
-            )
-            block("Hand bar", 0, -sign * (h + bh) / 2, 0, w, bh, depth, im)
             area_w, area_h = w - 0.4, rows * pitch
-            cx, cy = 0, -sign * (h / 2 + a.margin + area_h / 2)
+            if a.bar_material == "wood":
+                bh = area_h + 0.24
+                outer_h = h + 2 * (bh + a.margin)
+                cx, cy = 0, -sign * (h / 2 + a.margin + bh / 2)
+                block("Wooden bar", cx, cy, -0.1, w, bh, depth + 0.05, wooden, False)
+                z = -0.099
+            else:
+                bh = pitch * rows + 0.86 + a.margin
+                outer_h = h + 2 * bh
+                im = art.panel(w, bh, dark)
+                im = art.write(
+                    im,
+                    -w / 2 + 1.5,
+                    (-bh / 2 + 0.4) * (-1 if side and not flip else 1),
+                    ("▲ 先手", "△ 後手")[side],
+                    0.42,
+                    "#ccf3df",
+                    flip,
+                )
+                im = art.write(
+                    im,
+                    w / 2 - 1.48,
+                    (-bh / 2 + 0.4) * (-1 if side and not flip else 1),
+                    ("04:37", "05:00")[side],
+                    0.48,
+                    "white",
+                    flip,
+                )
+                block("Hand bar", 0, -sign * (h + bh) / 2, 0, w, bh, depth, im)
+                cx, cy = 0, -sign * (h / 2 + a.margin + area_h / 2)
         for point in reserve.layout(a, hand, side, area_w, area_h):
             level = z
             stack = a.counts == "stack"

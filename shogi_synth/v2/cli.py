@@ -60,6 +60,7 @@ def parse(argv=None):
     p.add_argument("--tag-corner", choices=("top", "bottom"), default="top")
     p.add_argument("--tag-one", action="store_true")
     p.add_argument("--promoted-color", choices=("red", "black"), default="red")
+    p.add_argument("--bar-material", choices=("ui", "wood"), default="ui")
     p.add_argument("--theme", choices=("amber", "mint", "ice"), default="amber")
     p.add_argument("--coordinates", action=argparse.BooleanOptionalAction, default=None)
     for name, default, low, high in [
