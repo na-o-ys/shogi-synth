@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ..piece_sets import FONTS
 from ..positions import position
+from .hands import AXES
 
 PRESETS = {
     "physical": ("wood", "wood", "stands", "individual", "perspective", 53, 12, "錦旗"),
@@ -27,7 +28,7 @@ OPTIONS = {
     "board": ("wood", "sheet", "screen"),
     "piece": ("wood", "thin", "magnet", "icon"),
     "hands": ("stands", "sides", "bars"),
-    "counts": ("individual", "badge"),
+    "counts": ("individual", "badge", "stack"),
     "projection": ("ortho", "perspective"),
     "elevation": float,
     "azimuth": float,
@@ -44,6 +45,8 @@ def parse(argv=None):
             "--" + key,
             **({"choices": spec} if isinstance(spec, tuple) else {"type": spec}),
         )
+    for key, choices in AXES.items():
+        p.add_argument("--" + key.replace("_", "-"), choices=choices)
     group = p.add_mutually_exclusive_group()
     group.add_argument("--sfen")
     group.add_argument("--plies", type=int)
@@ -72,6 +75,8 @@ def parse(argv=None):
         ("scale", 0.96, 0.5, 1.1),
         ("jitter", None, 0, 0.3),
         ("rotation", None, 0.0, 45),
+        ("hand-jitter", 0.0, 0.0, 0.35),
+        ("hand-rotation", 0.0, 0.0, 180),
         ("tag-size", 0.39, 0.22, 0.58),
         ("lens", 55.0, 20.0, 150),
         ("padding", 0.045, 0.005, 0.35),
@@ -118,6 +123,11 @@ def resolve(args, seed):
     for key, value in zip(OPTIONS, PRESETS[base], strict=True):
         if getattr(a, key) is None:
             setattr(a, key, value)
+    hand_rng = random.Random(f"hand-style:{seed}")
+    for key, choices in AXES.items():
+        choice = hand_rng.choice(choices) if a.preset == "random" else choices[0]
+        if getattr(a, key) is None:
+            setattr(a, key, choice)
     if a.font_file:
         a.font = "custom"
     if a.coordinates is None:

@@ -79,3 +79,82 @@ class PairedScenes(unittest.TestCase):
             path.write_text(json.dumps(e))
             with self.assertRaises(ValueError):
                 check(path)
+
+
+class HandLayouts(unittest.TestCase):
+    def test_cross_product(self):
+        from collections import Counter
+        from itertools import product
+
+        from shogi_synth.v2.hands import AXES, layout
+
+        hand = Counter({7: 1, 5: 2, 3: 2, 1: 18})
+        args = resolve(parse(["."]), 6)
+        for (
+            args.hands,
+            args.counts,
+            args.hand_layout,
+            args.hand_order,
+            args.gote_orientation,
+        ) in product(
+            ("stands", "sides", "bars"),
+            ("individual", "badge", "stack"),
+            AXES["hand_layout"],
+            AXES["hand_order"],
+            AXES["gote_orientation"],
+        ):
+            sizes = {"stands": (5.9, 5.9), "sides": (1.46, 9.38), "bars": (9.38, 3.27)}
+            w, h = sizes[args.hands]
+            slots = layout(args, hand, 1, w, h)
+            self.assertEqual(slots, layout(args, hand, 1, w, h))
+            actual = Counter()
+            for point in slots:
+                actual[point.kind] += point.count
+                self.assertLess(abs(point.x), w / 2)
+                self.assertLess(abs(point.y), h / 2)
+                if args.hand_order == "fixed":
+                    self.assertEqual(point.index, 7 - point.kind)
+                if args.counts == "individual":
+                    self.assertEqual(point.count, 1)
+            self.assertEqual(actual, hand)
+
+    def test_orientation_and_stack(self):
+        with TemporaryDirectory() as d:
+            sfen = "4k4/9/9/9/9/9/9/9/4K4 b 2P3p 1"
+
+            def render(name, *args):
+                out = Path(d) / name
+                main(
+                    [
+                        str(out),
+                        "--preset",
+                        "app",
+                        "--font",
+                        "YujiMai",
+                        "--sfen",
+                        sfen,
+                        "--width",
+                        "256",
+                        "--height",
+                        "360",
+                        "--samples",
+                        "1",
+                        *args,
+                    ]
+                )
+                data = json.loads((out / "000000000.json").read_text())
+                return [
+                    r
+                    for r in data["pieces"]
+                    if r["owner"] == "w" and r["square"] is None
+                ]
+
+            r = render("mixed", "--tag-orientation", "upright")[0]
+            self.assertEqual(
+                (r["angle_deg"], r["tag_angle_deg"], r["count"]), (180, 0, 3)
+            )
+            r = render("both", "--gote-orientation", "upright")[0]
+            self.assertEqual((r["angle_deg"], r["tag_angle_deg"]), (0, 0))
+            stack = render("stack", "--counts", "stack", "--piece", "wood")
+            self.assertEqual([p["layer"] for p in stack], [0, 1, 2])
+            self.assertTrue(all(p["count"] == 1 and "tag" not in p for p in stack))

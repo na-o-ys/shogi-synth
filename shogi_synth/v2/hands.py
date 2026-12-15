@@ -1,0 +1,178 @@
+"""Hand slots in the player's coordinate system, independent of piece ownership."""
+
+import math
+import random
+from dataclasses import dataclass
+
+KINDS = (7, 6, 5, 4, 3, 2, 1)
+AXES = {
+    "hand_layout": ("auto", "line", "columns", "grid", "fan", "messy"),
+    "hand_order": ("kind", "shuffle", "fixed"),
+    "gote_orientation": ("rotated", "upright", "random"),
+    "tag_orientation": ("piece", "upright"),
+}
+
+
+@dataclass(frozen=True)
+class Slot:
+    kind: int
+    count: int
+    x: float
+    y: float
+    angle: float
+    scale: float
+    index: int
+
+
+def groups(hand, mode, order, rng):
+    # Empty kinds still reserve a position in seven-slot mode.
+    if order == "fixed":
+        return [(k, hand[k]) for k in KINDS]
+    items = [
+        (k, n)
+        for k in KINDS
+        if hand[k]
+        for n in ([1] * hand[k] if mode == "individual" else [hand[k]])
+    ]
+    if order == "shuffle":
+        rng.shuffle(items)
+    return items
+
+
+def grid_shape(n, w, h):
+    cols = max(range(1, n + 1), key=lambda c: min(w / c, h / math.ceil(n / c)))
+    return cols, math.ceil(n / cols)
+
+
+def centers(a, n, w, h, rng):
+    """Yield x,y, angular offset and available pitch inside a centered rectangle."""
+    vertical = a.hands == "sides"
+    layout = a.hand_layout
+    if layout == "auto":
+        if vertical:
+            cols = a.columns
+            pitch = w / cols
+            return [
+                (
+                    (i % cols - (cols - 1) / 2) * pitch,
+                    -h / 2 + (i // cols + 0.5) * pitch,
+                    0,
+                    pitch,
+                )
+                for i in range(n)
+            ]
+        if a.hands == "bars":
+            pitch = 1.09
+            cols = int(w / pitch)
+            return [
+                (
+                    w / 2 - (i % cols + 0.5) * pitch,
+                    h / 2 - (i // cols + 0.5) * pitch,
+                    0,
+                    pitch,
+                )
+                for i in range(n)
+            ]
+        cols = round(w / 1.18)
+        return [
+            (
+                (i % cols - (cols - 1) / 2) * 1.18,
+                (i // cols - (cols - 1) / 2) * 1.18,
+                0,
+                1.18,
+            )
+            for i in range(n)
+        ]
+    if layout == "columns":
+        cols = a.columns
+    elif layout == "line":
+        cols = 1 if vertical else n
+    else:
+        cols, _ = grid_shape(n, w, h)
+    rows = math.ceil(n / cols)
+    pitch = min(w / cols, h / rows)
+    if layout == "messy":
+        # Bounded rejection. Reduce separation for a dense hand, never drop pieces.
+        for factor in (0.94, 0.83, 0.72, 0.61):
+            d = pitch * factor
+            points = []
+            for _ in range(100 * n):
+                x = rng.uniform(-0.5, 0.5) * (w - d)
+                y = rng.uniform(-0.5, 0.5) * (h - d)
+                if all(math.hypot(x - u, y - v) >= d for u, v in points):
+                    points.append((x, y))
+                    if len(points) == n:
+                        points.sort(key=lambda p: p[1] if vertical else -p[0])
+                        return [(x, y, rng.uniform(-0.5, 0.5), d) for x, y in points]
+    if layout == "fan":
+        long, short = (h, w) if vertical else (w, h)
+        spread = min(0.61, 2.5 * short / long) if n > 1 else 0
+        d = min(short * 0.72, long / n * 0.94)
+        radius = (long - d) / 2 / math.sin(spread) if spread else 0
+        arc = []
+        for i in range(n):
+            angle = spread * (2 * i / max(n - 1, 1) - 1)
+            x = -radius * math.sin(angle)
+            y = radius * (math.cos(angle) - (1 + math.cos(spread)) / 2)
+            arc.append((y, -x, angle, d) if vertical else (x, y, angle, d))
+        return arc
+    return [
+        (
+            ((i % cols) - (cols - 1) / 2) * w / cols * (-1 if a.hands == "bars" else 1),
+            (i // cols - (rows - 1) / 2) * h / rows,
+            0,
+            pitch,
+        )
+        for i in range(n)
+    ]
+
+
+def layout(a, hand, side, w, h):
+    def stream(name):
+        return random.Random(f"hands:{a.seed}:{side}:{name}")
+
+    items = groups(hand, a.counts, a.hand_order, stream("order"))
+    if not items:
+        return []
+    rotation, noise, facing = stream("rotation"), stream("position"), stream("facing")
+    sign = 1 - 2 * side
+    slots = []
+    for i, ((k, count), (x, y, angle, d)) in enumerate(
+        zip(items, centers(a, len(items), w, h, stream("layout")), strict=True)
+    ):
+        if not count:
+            continue
+        # Within a fixed slot, preserve every individual copy in a small subgrid.
+        copies = count if a.counts == "individual" else 1
+        cols, rows = grid_shape(copies, 1, 1)
+        step = d / max(cols, rows)
+        for j in range(copies):
+            dx = (
+                j % cols - (cols - 1) / 2 + noise.uniform(-a.hand_jitter, a.hand_jitter)
+            ) * step
+            dy = (
+                j // cols
+                - (rows - 1) / 2
+                + noise.uniform(-a.hand_jitter, a.hand_jitter)
+            ) * step
+            yaw = angle + math.radians(rotation.gauss(0, a.hand_rotation))
+            if side:
+                if a.gote_orientation == "rotated":
+                    yaw += math.pi
+                elif a.gote_orientation == "random":
+                    yaw += facing.uniform(-math.pi, math.pi)
+            scale = min(1, step * (0.72 if a.hand_layout == "messy" else 0.84))
+            if a.hand_layout == "auto" and copies == 1:
+                scale = {"stands": 1, "sides": d * 0.83, "bars": 0.91}[a.hands]
+            slots.append(
+                Slot(
+                    k,
+                    count if copies == 1 else 1,
+                    sign * (x + dx),
+                    sign * (y + dy),
+                    yaw,
+                    scale,
+                    i,
+                )
+            )
+    return slots

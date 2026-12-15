@@ -45,6 +45,7 @@ def check(path):
             expected[None, shogi.Piece(k, side).symbol(), "bw"[side]] += n
     actual = Counter()
     tagged = data["style"]["counts"] == "badge"
+    stack_tops = {}
     for row in data["pieces"]:
         key = (row["square"], row["symbol"], row["owner"])
         n = row["count"]
@@ -57,6 +58,20 @@ def check(path):
             ("tag" in row) == (grouped and (n > 1 or data["style"]["tag_one"])),
             "missing or unexpected tag",
         )
+        if key[0] is None and "hand_layout" in data["style"]:
+            require(0 <= row["angle_deg"] < 360, "hand orientation")
+            if "tag" in row:
+                expected_angle = (
+                    row["angle_deg"]
+                    if data["style"]["tag_orientation"] == "piece"
+                    else 0
+                )
+                require(row["tag_angle_deg"] == expected_angle, "tag orientation")
+            if data["style"]["counts"] == "stack":
+                require(row["layer"] == actual[key], "stack layer")
+                if key in stack_tops:
+                    require(row["base_z"] == stack_tops[key], "stack height")
+                stack_tops[key] = row["base_z"] + row["rear"]
         for field, length in (("top", 5), ("tag", 4)):
             if field in row:
                 require(

@@ -11,15 +11,7 @@ from PIL import Image
 from .. import generate as g
 from ..positions import DY, WIDTHS, X, Y
 from . import art
-
-
-def hand_items(hand, mode):
-    return [
-        (k, n)
-        for k in (7, 6, 5, 4, 3, 2, 1)
-        if hand[k]
-        for n in ([hand[k]] if mode == "badge" else [1] * hand[k])
-    ]
+from . import hands as reserve
 
 
 def build(a, board, tmp):
@@ -55,7 +47,7 @@ def build(a, board, tmp):
     wooden = g.grain(rng, "fine_grained_wood", (244, 199, 123), 768)
     labels = []
 
-    def place(p, square, x, y, z, angle, n=1, scale=1):
+    def place(p, square, x, y, z, angle, n=1, scale=1, slot=None, layer=0):
         kind = shogi.Piece.from_symbol(p.symbol().lstrip("+")).piece_type
         scale *= a.scale
         b = WIDTHS[kind] * scale
@@ -91,7 +83,7 @@ def build(a, board, tmp):
             min(0.014, min(heights) * 0.22),
         )
         obj.location = (x, y, z)
-        obj.rotation_euler.z = angle + p.color * math.pi
+        obj.rotation_euler.z = angle
         row = {
             "square": square,
             "owner": "bw"[p.color],
@@ -101,18 +93,27 @@ def build(a, board, tmp):
             "rear": rear,
             "tip": heights[3],
         }
+        if square is None:
+            row.update(slot=slot, angle_deg=math.degrees(angle) % 360)
+            if a.counts == "stack":
+                row.update(layer=layer, base_z=z)
         badge = None
         if square is None and a.counts == "badge" and (n > 1 or a.tag_one):
             size = a.tag_size * scale
             bw = size * (1 + 0.44 * ((n >= 10) + (a.tag == "times")))
-            sign = 1 - 2 * p.color
-            bx = x + sign * (b * 0.52 - 0.5 * (bw - size))
-            by = y + sign * l * 0.35 * (1 if a.tag_corner == "top" else -1)
+            dx = b * 0.52 - 0.5 * (bw - size)
+            dy = l * 0.35 * (1 if a.tag_corner == "top" else -1)
+            bx = x + dx * math.cos(angle) - dy * math.sin(angle)
+            by = y + dx * math.sin(angle) + dy * math.cos(angle)
             badge = block(
                 "Count", bx, by, z + rear + 0.03, bw, size, 0.028, art.tag(a, n), True
             )
-            badge.rotation_euler.z = p.color * math.pi
+            badge.rotation_euler.z = angle if a.tag_orientation == "piece" else 0
+            row["tag_angle_deg"] = (
+                row["angle_deg"] if a.tag_orientation == "piece" else 0
+            )
         labels.append((row, obj, badge))
+        return rear
 
     noise = random.Random(f"placements:{a.seed}")
     for i, name in enumerate(shogi.SQUARE_NAMES):
@@ -120,15 +121,26 @@ def build(a, board, tmp):
         if p:
             x = i % 9 - 4 + noise.uniform(-a.jitter, a.jitter)
             y = (4 - i // 9 + noise.uniform(-a.jitter, a.jitter)) * DY
-            place(p, name, x, y, 0.001, math.radians(noise.gauss(0, a.rotation)))
-    hands = [hand_items(hand, a.counts) for hand in board.pieces_in_hand]
+            place(
+                p,
+                name,
+                x,
+                y,
+                0.001,
+                p.color * math.pi + math.radians(noise.gauss(0, a.rotation)),
+            )
+    hands = board.pieces_in_hand
     # Reserve identical space in individual/tagged pairs, even with 18 pawns.
     max_n = max(sum(hand.values()) for hand in board.pieces_in_hand)
+    if a.hand_order == "fixed":
+        max_n = 7
     dark = "#172a37"
     rim = "#593c28" if a.board == "wood" else dark
     label_font = font.getname() if font else a.font
     outer_w, outer_h = w, h
-    for side, items in enumerate(hands):
+    for side, hand in enumerate(hands):
+        flip = side == 1 and a.gote_orientation != "upright"
+        z = 0.001
         sign = 1 - 2 * side
         if a.hands == "stands":
             cols = max(3, math.ceil(math.sqrt(max_n)))
@@ -136,12 +148,10 @@ def build(a, board, tmp):
             size = cols * pitch + 0.22
             cx, cy = sign * (w / 2 + a.margin + size / 2), -sign * (h - size) / 2
             block("Stand", cx, cy, -0.1, size, size, depth + 0.05, wooden, False)
-            for i, (kind, n) in enumerate(items):
-                x = cx + sign * ((i % cols) - (cols - 1) / 2) * pitch
-                y = cy + sign * ((i // cols) - (cols - 1) / 2) * pitch
-                place(shogi.Piece(kind, side), None, x, y, -0.099, 0, n)
+            area_w = area_h = size - 0.22
+            z = -0.099
         elif a.hands == "sides":
-            cols = a.columns
+            cols = 1 if a.hand_layout == "line" else a.columns
             pitch = min(1.07, (h - 1.3) / max(1, math.ceil(max_n / cols)))
             sw = cols * pitch + 0.18 + a.margin
             outer_w = w + 2 * sw
@@ -150,47 +160,68 @@ def build(a, board, tmp):
             im = art.write(
                 im,
                 0,
-                h / 2 - 0.55,
+                (h / 2 - 0.55) * (-1 if side and not flip else 1),
                 ("先 手", "後 手")[side],
                 min(0.39, sw / 3),
                 dark,
-                side,
+                flip,
             )
             block("Reserve", cx, 0, 0, sw, h, depth, im)
-            for i, (kind, n) in enumerate(items):
-                x = sign * (w / 2 + a.margin + (i % cols + 0.5) * pitch)
-                y = sign * (-h / 2 + 0.18 + (i // cols + 0.5) * pitch)
-                place(shogi.Piece(kind, side), None, x, y, 0.001, 0, n, pitch * 0.83)
+            area_w, area_h = cols * pitch, h - 1.3
+            cx = sign * (w / 2 + a.margin + area_w / 2)
+            cy = sign * (-h / 2 + 0.18 + area_h / 2)
         else:
             pitch = 1.09
             cols = int((w - 0.32) / pitch)
-            rows = max(1, math.ceil(max(map(len, hands)) / cols))
+            capacity = max_n if a.counts == "individual" else 7
+            rows = max(1, math.ceil(capacity / cols))
+            if a.hand_layout == "line":
+                rows = 1
+            if a.hand_layout in ("fan", "messy"):
+                rows = max(2, rows)
+            if a.hand_layout == "columns":
+                rows = max(1, math.ceil(capacity / a.columns))
             bh = pitch * rows + 0.86 + a.margin
             outer_h = h + 2 * bh
             im = art.panel(w, bh, dark)
             im = art.write(
                 im,
                 -w / 2 + 1.5,
-                -bh / 2 + 0.4,
+                (-bh / 2 + 0.4) * (-1 if side and not flip else 1),
                 ("▲ 先手", "△ 後手")[side],
                 0.42,
                 "#ccf3df",
-                side,
+                flip,
             )
             im = art.write(
                 im,
                 w / 2 - 1.48,
-                -bh / 2 + 0.4,
+                (-bh / 2 + 0.4) * (-1 if side and not flip else 1),
                 ("04:37", "05:00")[side],
                 0.48,
                 "white",
-                side,
+                flip,
             )
             block("Hand bar", 0, -sign * (h + bh) / 2, 0, w, bh, depth, im)
-            for i, (kind, n) in enumerate(items):
-                x = sign * (w / 2 - 0.2 - (i % cols + 0.5) * pitch)
-                y = -sign * (h / 2 + a.margin + (i // cols + 0.5) * pitch)
-                place(shogi.Piece(kind, side), None, x, y, 0.001, 0, n, 0.91)
+            area_w, area_h = w - 0.4, rows * pitch
+            cx, cy = 0, -sign * (h / 2 + a.margin + area_h / 2)
+        for point in reserve.layout(a, hand, side, area_w, area_h):
+            level = z
+            stack = a.counts == "stack"
+            for layer in range(point.count if stack else 1):
+                rear = place(
+                    shogi.Piece(point.kind, side),
+                    None,
+                    cx + point.x,
+                    cy + point.y,
+                    level,
+                    point.angle,
+                    1 if stack else point.count,
+                    point.scale,
+                    point.index,
+                    layer,
+                )
+                level += rear
     if a.board != "wood":
         block(
             "Frame",

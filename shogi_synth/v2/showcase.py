@@ -40,9 +40,61 @@ CASES = [
 ]
 
 
-def gallery(directory):
+HAND_CASES = [
+    (
+        "messy-bars",
+        "上下バー・非整列",
+        "後手は反転、数字だけ正立",
+        "--preset app --hand-layout messy --tag-orientation upright --tag-one --theme mint",
+    ),
+    (
+        "separate",
+        "上下バー・個別",
+        "後手も正立、駒種順に1枚ずつ",
+        "--preset app --counts individual --gote-orientation upright --hand-layout line",
+    ),
+    (
+        "sides",
+        "左右余白・非整列",
+        "後手の向きと並び順をランダム化",
+        "--preset display --hand-layout messy --gote-orientation random --hand-order shuffle --columns 3 --font rounded",
+    ),
+    (
+        "line",
+        "左右余白・一列",
+        "両側とも1枚ずつ縦並び",
+        "--preset display --hand-layout line --font rounded",
+    ),
+    (
+        "fan",
+        "木製駒台・扇形",
+        "駒に追従する数字タグ",
+        "--preset tagged --hand-layout fan --tag-one --font gothic --elevation 64",
+    ),
+    (
+        "stack",
+        "木製駒台・積み重ね",
+        "同種をまとめて積む。後手の歩は4枚",
+        "--preset physical --counts stack --hand-layout grid --elevation 31 --font 一字駒",
+    ),
+    (
+        "fixed",
+        "上下バー・固定7種",
+        "飛・角・金・銀・桂・香・歩の空き欄を維持",
+        "--preset app --hand-order fixed --hand-layout line --gote-orientation upright --theme ice --tag black",
+    ),
+    (
+        "columns",
+        "上下バー・複数列",
+        "4列、順番を混ぜて位置と角度を揺らす",
+        "--preset app --hand-layout columns --columns 4 --hand-order shuffle --hand-jitter .12 --hand-rotation 12 --tag-one --tag times",
+    ),
+]
+
+
+def gallery(directory, cases=CASES):
     cards = []
-    for name, title, desc, flags in CASES:
+    for name, title, desc, flags in cases:
         main([str(directory / name), "--seed", "6", "--plies", "115", *flags.split()])
         cards.append(
             f'<figure><figcaption><b>{title}</b><br>{desc}</figcaption><img alt="{title}" src="{name}/000000006.jpg"></figure>'
@@ -69,4 +121,6 @@ for(const img of document.images)img.onclick=()=>{img.parentElement.classList.to
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    gallery(parser.parse_args().directory)
+    parser.add_argument("--hands", action="store_true")
+    args = parser.parse_args()
+    gallery(args.directory, HAND_CASES if args.hands else CASES)
