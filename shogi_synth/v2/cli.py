@@ -1,0 +1,153 @@
+"""Independent Blender scene generator for paired domain experiments."""
+
+import argparse
+import random
+import tempfile
+from pathlib import Path
+
+from ..piece_sets import FONTS
+from ..positions import position
+
+PRESETS = {
+    "physical": ("wood", "wood", "stands", "individual", "perspective", 53, 12, "錦旗"),
+    "display": (
+        "sheet",
+        "magnet",
+        "sides",
+        "individual",
+        "perspective",
+        83,
+        -3,
+        "YujiSyuku",
+    ),
+    "app": ("screen", "icon", "bars", "badge", "ortho", 90, 0, "gothic"),
+    "tagged": ("wood", "wood", "stands", "badge", "perspective", 53, 12, "錦旗"),
+}
+OPTIONS = {
+    "board": ("wood", "sheet", "screen"),
+    "piece": ("wood", "thin", "magnet", "icon"),
+    "hands": ("stands", "sides", "bars"),
+    "counts": ("individual", "badge"),
+    "projection": ("ortho", "perspective"),
+    "elevation": float,
+    "azimuth": float,
+    "font": (*FONTS, "gothic", "rounded", "cursive", "seal"),
+}
+
+
+def parse(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("directory", type=Path)
+    p.add_argument("--preset", choices=(*PRESETS, "random"), default="physical")
+    for key, spec in OPTIONS.items():
+        p.add_argument(
+            "--" + key,
+            **({"choices": spec} if isinstance(spec, tuple) else {"type": spec}),
+        )
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--sfen")
+    group.add_argument("--plies", type=int)
+    p.add_argument("--font-file", type=Path)
+    p.add_argument(
+        "--double",
+        action="store_true",
+        help="Two-character lettering for scalable fonts",
+    )
+    p.add_argument("--tag", choices=("red", "black", "times"), default="red")
+    p.add_argument("--tag-corner", choices=("top", "bottom"), default="top")
+    p.add_argument("--tag-one", action="store_true")
+    p.add_argument("--promoted-color", choices=("red", "black"), default="red")
+    p.add_argument("--theme", choices=("amber", "mint", "ice"), default="amber")
+    p.add_argument("--coordinates", action=argparse.BooleanOptionalAction, default=None)
+    for name, default, low, high in [
+        ("seed", 0, 0, 999999999),
+        ("count", 1, 1, 1000000),
+        ("width", None, 128, 8192),
+        ("height", None, 128, 8192),
+        ("samples", 5, 1, 4096),
+        ("columns", 2, 1, 4),
+        ("margin", 0.25, 0.0, 3),
+        ("thickness", None, 0.002, 1),
+        ("slope", None, 0.0, 25),
+        ("scale", 0.96, 0.5, 1.1),
+        ("jitter", None, 0, 0.3),
+        ("rotation", None, 0.0, 45),
+        ("tag-size", 0.39, 0.22, 0.58),
+        ("lens", 55.0, 20.0, 150),
+        ("padding", 0.045, 0.005, 0.35),
+    ]:
+
+        def bounded(value, lo=low, hi=high):
+            number = (int if isinstance(lo, int) and isinstance(hi, int) else float)(
+                value
+            )
+            if not lo <= number <= hi:
+                raise argparse.ArgumentTypeError(f"expected {lo}..{hi}")
+            return number
+
+        p.add_argument("--" + name, type=bounded, default=default, metavar="N")
+    args = p.parse_args(argv)
+    if args.azimuth is not None and not -360 <= args.azimuth <= 360:
+        p.error("azimuth must be -360..360")
+    if args.elevation is not None and not 3 <= args.elevation <= 90:
+        p.error("elevation must be 3..90")
+    if args.plies is not None and args.plies < 0:
+        p.error("plies must be positive or zero")
+    return args
+
+
+def resolve(args, seed):
+    a = argparse.Namespace(**vars(args))
+    r = random.Random(f"scene:{seed}")
+    a.seed = seed
+    base = a.preset
+    if a.preset == "random":
+        base = r.choice(list(PRESETS))
+        for key in ("piece", "hands", "counts", "board"):
+            value = r.choice(OPTIONS[key])
+            if getattr(a, key) is None:
+                setattr(a, key, value)
+        settings = {
+            "font": r.choice(FONTS),
+            "elevation": r.uniform(14, 90),
+            "azimuth": r.uniform(-180, 180),
+        }
+        for key, value in settings.items():
+            if getattr(a, key) is None:
+                setattr(a, key, value)
+    for key, value in zip(OPTIONS, PRESETS[base], strict=True):
+        if getattr(a, key) is None:
+            setattr(a, key, value)
+    if a.font_file:
+        a.font = "custom"
+    if a.coordinates is None:
+        a.coordinates = a.board != "wood"
+    if a.rotation is None:
+        a.rotation = 2 if a.piece in ("wood", "thin") else 0
+    if a.jitter is None:
+        a.jitter = 0.035 if a.piece in ("wood", "thin") else 0
+    portrait = a.hands == "bars"
+    a.width = a.width or (800 if portrait else 1120)
+    a.height = a.height or (1200 if portrait else 800)
+    return a
+
+
+def main(argv=None):
+    args = parse(argv)
+    from .scene import render
+    from .validate import check
+
+    args.directory.mkdir(parents=True, exist_ok=True)
+    for seed in range(args.seed, args.seed + args.count):
+        a = resolve(args, seed)
+        board = position(random.Random(seed), a.sfen, a.plies)
+        base = a.directory / f"{seed:09d}"
+        if any(base.with_suffix(s).exists() for s in (".jpg", ".json")):
+            raise FileExistsError(base)
+        with tempfile.TemporaryDirectory(dir=a.directory) as d:
+            tmp = Path(d)
+            render(a, board, tmp)
+            check(tmp / "frame.json")
+            for suffix in (".jpg", ".json"):
+                (tmp / ("frame" + suffix)).rename(base.with_suffix(suffix))
+        print(base)

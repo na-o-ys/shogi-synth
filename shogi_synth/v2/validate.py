@@ -1,0 +1,74 @@
+"""Check rendered proxies and the logical hand counts separately."""
+
+import json
+import sys
+from collections import Counter
+from pathlib import Path
+
+import shogi
+from PIL import Image
+
+
+def check(path):
+    data = json.loads(path.read_text())
+
+    def require(ok, reason):
+        if not ok:
+            raise ValueError(f"{path}: {reason}")
+
+    require(data["version"] == 2, "not v2")
+    with Image.open(path.with_suffix(".jpg")) as im:
+        im.load()
+        require(im.size == (data["width"], data["height"]), "image dimensions")
+
+    def inside(point):
+        x, y = point
+        return 0 <= x < data["width"] and 0 <= y < data["height"]
+
+    grid = data["intersections"]
+    require(
+        len(grid) == 10 and all(len(r) == 10 and all(map(inside, r)) for r in grid),
+        "intersections",
+    )
+    require(
+        data["grid"] == [grid[0][0], grid[0][-1], grid[-1][-1], grid[-1][0]],
+        "grid order",
+    )
+    board = shogi.Board(data["sfen"])
+    expected = Counter()
+    for i, sq in enumerate(shogi.SQUARE_NAMES):
+        p = board.piece_at(i)
+        if p:
+            expected[sq, p.symbol(), "bw"[p.color]] += 1
+    for side, hand in enumerate(board.pieces_in_hand):
+        for k, n in hand.items():
+            expected[None, shogi.Piece(k, side).symbol(), "bw"[side]] += n
+    actual = Counter()
+    tagged = data["style"]["counts"] == "badge"
+    for row in data["pieces"]:
+        key = (row["square"], row["symbol"], row["owner"])
+        n = row["count"]
+        grouped = tagged and key[0] is None
+        require(
+            type(n) is int and n > 0 and (actual[key] == 0 if grouped else n == 1),
+            "multiplicity",
+        )
+        require(
+            ("tag" in row) == (grouped and (n > 1 or data["style"]["tag_one"])),
+            "missing or unexpected tag",
+        )
+        for field, length in (("top", 5), ("tag", 4)):
+            if field in row:
+                require(
+                    len(row[field]) == length and all(map(inside, row[field])), field
+                )
+        actual[key] += n
+    require(actual == expected, "pieces disagree with SFEN")
+    return sum(actual.values())
+
+
+if __name__ == "__main__":
+    paths = list(Path(sys.argv[1]).rglob("*.json"))
+    if not paths:
+        raise SystemExit("No labels")
+    print(f"{len(paths)} frames, {sum(map(check, paths))} logical pieces")

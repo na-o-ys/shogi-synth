@@ -11,6 +11,7 @@ dependencies = [
 
 [project.scripts]
 shogi-synth = "shogi_synth.cli:main"
+shogi-synth-v2 = "shogi_synth.v2.cli:main"
 
 [build-system]
 requires = ["hatchling"]
