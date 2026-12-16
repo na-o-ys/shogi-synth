@@ -6,24 +6,37 @@ import math
 import subprocess
 import sys
 import tempfile
+import threading
 import weakref
 from collections import OrderedDict
-from functools import cache
+from dataclasses import dataclass
+from functools import cache, wraps
 from pathlib import Path
 from types import SimpleNamespace
 from typing import ClassVar
 
 import numpy as np
+import shogi
 from PIL import Image
 
 from ..positions import DY
+from .hands import KINDS
 from .scene import build, metadata, window_position
+from .validate import check_data
+
+_METAL_LOCK = threading.RLock()
 
 
-@cache
-def library():
-    if sys.platform != "darwin":
-        raise RuntimeError("Metal requires macOS, use --renderer fast on other systems")
+def _locked(fn):
+    @wraps(fn)
+    def guarded(*args, **kwargs):
+        with _METAL_LOCK:
+            return fn(*args, **kwargs)
+
+    return guarded
+
+
+def _compile_library():
     src = Path(__file__).with_name("raster.m")
     with tempfile.TemporaryDirectory() as d:
         dylib = Path(d) / "raster.dylib"
@@ -43,9 +56,23 @@ def library():
             ],
             check=True,
         )
-        lib = ct.CDLL(str(dylib))
+        return ct.CDLL(str(dylib))
+
+
+# Compile at module load so even the first in-memory frame needs no temporary files.
+_NATIVE = _compile_library() if sys.platform == "darwin" else None
+
+
+@_locked
+@cache
+def library():
+    if _NATIVE is None:
+        raise RuntimeError("Metal requires macOS, use --renderer fast on other systems")
+    lib = _NATIVE
     ptr = ct.c_void_p
     lib.initialize.argtypes = [ct.c_char_p]
+    lib.deviceInfo.argtypes = [ct.c_char_p, ct.c_int, ct.POINTER(ct.c_uint64)]
+    lib.deviceInfo.restype = ct.c_int
     lib.upload.argtypes = [ct.c_int, ct.c_int, ct.c_char_p]
     lib.upload.restype = ptr
     lib.dropTexture.argtypes = [ptr]
@@ -55,11 +82,25 @@ def library():
         + [ptr] * 5
         + [ct.c_float, ct.c_float, ct.c_uint32, ct.c_float, ct.c_float]
     )
-    if lib.initialize(src.with_suffix(".metal").read_bytes()):
+    if lib.initialize(Path(__file__).with_name("raster.metal").read_bytes()):
         raise RuntimeError("Metal initialization failed")
     return lib
 
 
+@_locked
+def device_info() -> dict:
+    lib = library()
+    name = ct.create_string_buffer(256)
+    size = ct.c_uint64()
+    if lib.deviceInfo(name, len(name), ct.byref(size)):
+        raise RuntimeError("Metal device unavailable")
+    return {
+        "device_name": name.value.decode("utf-8"),
+        "recommended_max_working_set_bytes": size.value,
+    }
+
+
+@_locked
 def texture(im):
     if not hasattr(im, "_metal_handle"):
         lib = library()
@@ -132,6 +173,7 @@ class Geometry:
     surfaces: ClassVar = OrderedDict()
     faces: ClassVar = OrderedDict()
 
+    @_locked
     def memo(self, key, create):
         # Keep the small glyphs separate so a change of font cannot evict
         # all the full-size boards and backgrounds.
@@ -218,12 +260,14 @@ def lens_parameters(a, uniforms, board_width):
     }
 
 
-def draw(a, objects, uniforms, optics=None):
+@_locked
+def draw(a, objects, uniforms, optics=None, *, passes=None):
+    need_aux = a.passes if passes is None else passes
     lib = library()
     images = (ct.c_void_p * len(objects))(*(texture(o.image) for o in objects))
     instances = np.array([o.instance() for o in objects], dtype=np.float32)
     pixels = np.empty((a.height, a.width, 4), np.uint8)
-    aux = np.empty((a.height, a.width, 2), np.float32) if a.passes else None
+    aux = np.empty((a.height, a.width, 2), np.float32) if need_aux else None
     if lib.draw(
         a.width,
         a.height,
@@ -232,7 +276,7 @@ def draw(a, objects, uniforms, optics=None):
         instances.ctypes.data,
         images,
         pixels.ctypes.data,
-        aux.ctypes.data if a.passes else None,
+        aux.ctypes.data if need_aux else None,
         a.reflection,
         a.sensor_noise,
         a.seed,
@@ -243,44 +287,193 @@ def draw(a, objects, uniforms, optics=None):
     return pixels, aux
 
 
-def render(a, board, tmp):
+@dataclass
+class RenderedFrame:
+    rgb: np.ndarray
+    metadata: dict
+    targets: dict
+    passes: dict[str, np.ndarray] | None
+
+
+_HAND_ORDER = tuple(shogi.Piece(k, shogi.BLACK).symbol() for k in KINDS)
+_SQUARE_INDEX = {name: i for i, name in enumerate(shogi.SQUARE_NAMES)}
+
+
+def extract_targets(data, *, tag_visibility=None, visibility_computed=False) -> dict:
+    """Index board targets by USI square and count logical pieces in each hand."""
+    tags = tag_visibility or {}
+    symbols = ["."] * 81
+    owners = np.full(81, -1, np.int8)
+    kinds = np.zeros(81, np.int8)
+    polys = np.full((81, 5, 2), np.nan, np.float32)
+    centers = np.full((81, 2), np.nan, np.float32)
+    inside = np.zeros(81, bool)
+    pixels = np.full(81, -1, np.int32)
+    fractions = np.full(81, np.nan, np.float32)
+    counts = np.zeros((2, len(KINDS)), np.int32)
+    visible_counts = np.zeros_like(counts)
+    side_inside = np.ones(2, bool)
+    side_visible = np.ones(2, bool)
+    pieces = []
+    for row in data["pieces"]:
+        square = row["square"]
+        symbol = row["symbol"]
+        owner = "bw".index(row["owner"])
+        kind = shogi.Piece.from_symbol(symbol).piece_type
+        top = np.asarray(row["top"], np.float32)
+        center = top.mean(axis=0)
+        in_frame = bool(row["inside_frame"])
+        n = int(row["count"])
+        tag_id = row.get("tag_id")
+        top_px = row["visible_top_pixels"] if visibility_computed else -1
+        top_frac = row["visible_top_fraction"] if visibility_computed else np.nan
+        tag_px, tag_frac = tags.get(tag_id, (-1, np.nan))
+        pieces.append(
+            {
+                "square": square,
+                "owner": row["owner"],
+                "owner_id": owner,
+                "symbol": symbol,
+                "piece_type": kind,
+                "text": row["text"],
+                "count": n,
+                "top": top,
+                "center": center,
+                "inside_frame": in_frame,
+                "has_tag": "tag" in row,
+                "tag": np.asarray(row["tag"], np.float32) if "tag" in row else None,
+                "tag_angle_deg": row.get("tag_angle_deg"),
+                "slot": row.get("slot"),
+                "angle_deg": row.get("angle_deg"),
+                "layer": row.get("layer"),
+                "base_z": row.get("base_z"),
+                "object_id": row.get("object_id"),
+                "tag_id": tag_id,
+                "visible_top_pixels": top_px,
+                "visible_top_fraction": top_frac,
+                "visible_tag_pixels": tag_px,
+                "visible_tag_fraction": tag_frac,
+            }
+        )
+        if square is not None:
+            i = _SQUARE_INDEX[square]
+            symbols[i], owners[i], kinds[i] = symbol, owner, kind
+            polys[i], centers[i], inside[i] = top, center, in_frame
+            pixels[i], fractions[i] = top_px, top_frac
+        else:
+            j = KINDS.index(kind)
+            counts[owner, j] += n
+            side_inside[owner] &= in_frame
+            if in_frame and (not visibility_computed or top_px > 0):
+                visible_counts[owner, j] += n
+            else:
+                side_visible[owner] = False
+
+    return {
+        "sfen": data["sfen"],
+        "seed": data["seed"],
+        "width": data["width"],
+        "height": data["height"],
+        "intersections": np.asarray(data["intersections"], np.float32),
+        "grid": np.asarray(data["grid"], np.float32),
+        "board_quad": np.asarray(data["board"], np.float32),
+        "board_symbols": symbols,
+        "board_owner": owners,
+        "board_piece_type": kinds,
+        "board_top_polys": polys,
+        "board_top_centers": centers,
+        "board_inside_frame": inside,
+        "board_visible_top_pixels": pixels,
+        "board_visible_top_fraction": fractions,
+        "pieces": pieces,
+        "hand_order": _HAND_ORDER,
+        "hand_counts": counts,
+        "hand_visible_counts": visible_counts,
+        "hand_side_inside_frame": side_inside,
+        "hand_side_visible": side_visible,
+        "visibility_computed": bool(visibility_computed),
+    }
+
+
+def _visibility(counts, object_id, polygon):
+    pixels = int(counts[object_id])
+    # Matrix multiplication keeps the shoelace sums in the original NumPy 1.26
+    # accumulation order on Apple Silicon. Vector dot products differ in NumPy 2.
+    xy = np.asarray(polygon)
+    products = xy.T @ np.roll(xy, 1, axis=0)
+    area = abs(products[0, 1] - products[1, 0]) / 2
+    return pixels, min(1.0, pixels / max(area, 1e-6))
+
+
+def _passes(signed, depth, optics):
+    result = {"object_id": np.abs(signed), "top": signed > 0, "depth": depth}
+    if optics:
+        ratio = np.divide(
+            optics["focus_depth"], depth, out=np.zeros_like(depth), where=depth > 0
+        )
+        result["coc_px"] = optics["coc_scale_px"] * np.abs(1 - ratio)
+    return result
+
+
+def render_memory(
+    a, board, *, compute_visibility=None, return_passes=None, validate=False
+) -> RenderedFrame:
+    want_passes = bool(a.passes) if return_passes is None else bool(return_passes)
+    want_vis = (
+        bool(a.passes) if compute_visibility is None else bool(compute_visibility)
+    ) or want_passes
     geo = Geometry()
-    labels, w, h, font = build(a, board, tmp, geo)
+    labels, w, h, font = build(a, board, tmp=None, backend=geo)
     uniforms, project = camera(a, geo.objects)
 
     def top(obj):
         return [project(p) for p in obj.world(obj.vertices)]
 
     data = metadata(a, board, labels, w, h, font, project, top)
+    # Match JSON's array representation of Pillow's (family, style) pair.
+    if isinstance(font, tuple):
+        data["style"]["typeface"] = list(font)
     optics = lens_parameters(a, uniforms, w) if a.dof else None
     if optics:
         data["optics"] = optics
-    pixels, aux = draw(a, geo.objects, uniforms, optics)
-    Image.frombuffer("RGBX", (a.width, a.height), pixels, "raw", "RGBX", 0, 1).save(
-        tmp / "frame.jpg", quality=96, subsampling=0
-    )
-    if aux is not None:
+    pixels, aux = draw(a, geo.objects, uniforms, optics, passes=want_vis)
+    rgb = np.ascontiguousarray(pixels[:, :, :3])
+    del pixels
+    passes = None
+    tag_visibility = {}
+    if want_vis:
         signed = aux[:, :, 0].astype(np.int16)
-        ids = np.abs(signed)
-        depth = aux[:, :, 1]
-        passes = {"object_id": ids, "top": signed > 0, "depth": depth}
-        if optics:
-            ratio = np.divide(
-                optics["focus_depth"], depth, out=np.zeros_like(depth), where=depth > 0
-            )
-            passes["coc_px"] = optics["coc_scale_px"] * np.abs(1 - ratio)
-        np.savez(tmp / "frame.npz", **passes)
-        data["objects"] = {o.object_id: o.name for o in geo.objects}
+        if want_passes:
+            passes = _passes(signed, aux[:, :, 1].copy(), optics)
+        del aux
         counts = np.bincount(signed.clip(min=0).ravel(), minlength=len(geo.objects) + 1)
+        del signed
+        data["objects"] = {str(o.object_id): o.name for o in geo.objects}
         for row, obj, badge in labels:
             row["object_id"] = obj.object_id
             if badge:
                 row["tag_id"] = badge.object_id
-            row["visible_top_pixels"] = int(counts[obj.object_id])
-            poly = np.array(row["top"])
-            x, y = poly.T
-            area = abs(x @ np.roll(y, 1) - y @ np.roll(x, 1)) / 2
-            row["visible_top_fraction"] = min(
-                1.0, row["visible_top_pixels"] / max(area, 1e-6)
+                tag_visibility[badge.object_id] = _visibility(
+                    counts, badge.object_id, row["tag"]
+                )
+            row["visible_top_pixels"], row["visible_top_fraction"] = _visibility(
+                counts, obj.object_id, row["top"]
             )
-    (tmp / "frame.json").write_text(json.dumps(data, ensure_ascii=False) + "\n")
+    if validate:
+        check_data(data, image_size=(a.width, a.height))
+    targets = extract_targets(
+        data, tag_visibility=tag_visibility, visibility_computed=want_vis
+    )
+    return RenderedFrame(rgb=rgb, metadata=data, targets=targets, passes=passes)
+
+
+def render(a, board, tmp):
+    frame = render_memory(
+        a, board, compute_visibility=a.passes, return_passes=a.passes, validate=False
+    )
+    Image.fromarray(frame.rgb, "RGB").save(tmp / "frame.jpg", quality=96, subsampling=0)
+    if frame.passes is not None:
+        np.savez(tmp / "frame.npz", **frame.passes)
+    (tmp / "frame.json").write_text(
+        json.dumps(frame.metadata, ensure_ascii=False) + "\n"
+    )

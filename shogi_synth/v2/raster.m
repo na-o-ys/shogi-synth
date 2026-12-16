@@ -90,6 +90,17 @@ int initialize(const char *source) {
     }
 }
 
+int deviceInfo(char *name_buf, int buf_len, uint64_t *max_working_set) {
+    @autoreleasepool {
+        if (!gpu)
+            return 1;
+        if (buf_len > 0)
+            snprintf(name_buf, buf_len, "%s", gpu.name.UTF8String);
+        *max_working_set = (uint64_t)gpu.recommendedMaxWorkingSetSize;
+        return 0;
+    }
+}
+
 void *upload(int w, int h, const void *rgba) {
     @autoreleasepool {
         MTLTextureDescriptor *t =

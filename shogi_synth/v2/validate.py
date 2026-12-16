@@ -10,16 +10,23 @@ from PIL import Image
 
 
 def check(path):
-    data = json.loads(path.read_text())
-
-    def require(ok, reason):
-        if not ok:
-            raise ValueError(f"{path}: {reason}")
-
-    require(data["version"] == 2, "not v2")
     with Image.open(path.with_suffix(".jpg")) as im:
         im.load()
-        require(im.size == (data["width"], data["height"]), "image dimensions")
+        return check_data(
+            json.loads(path.read_text()), image_size=im.size, label=str(path)
+        )
+
+
+def check_data(data, *, image_size=None, label="frame") -> int:
+    def require(ok, reason):
+        if not ok:
+            raise ValueError(f"{label}: {reason}")
+
+    require(data["version"] == 2, "not v2")
+    if image_size is not None:
+        require(
+            tuple(image_size) == (data["width"], data["height"]), "image dimensions"
+        )
 
     def inside(point):
         x, y = point

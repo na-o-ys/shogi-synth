@@ -8,4 +8,4 @@ if __name__ == "__main__":
     evaluator = Extractor("suisho5")
     for request in sys.stdin:
         seed, plies = map(int, request.split())
-        print(generate(evaluator, seed, plies))
+        print(generate(evaluator, seed, plies), flush=True)

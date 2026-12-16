@@ -5,9 +5,9 @@ from pathlib import Path
 import shogi
 from PIL import Image, ImageDraw, ImageFont
 
-from .. import generate as g
 from ..piece_sets import SETS, TTF, key_for, load_set
 from ..positions import DY, X, Y
+from ..textures import GRAINS, TWO, grain, ink, tokin
 
 THEMES = {
     "amber": ("#efba70", "#ffdf9a", "#49280e"),
@@ -17,34 +17,39 @@ THEMES = {
 EXTRA = Path.home() / ".local/share/shogi-synth/fonts"
 
 
-def typeface(a):
-    if a.font_file:
-        path = a.font_file
-    elif a.font in SETS:
+def resolve_font_path(font_name, font_file=None) -> Path | None:
+    if font_file:
+        path = Path(font_file)
+    elif font_name in SETS:
         return None
-    elif a.font in TTF:
-        path = TTF[a.font]
+    elif font_name in TTF:
+        path = TTF[font_name]
     else:
         path = next(
             (
                 p
-                for p in sorted(EXTRA.glob(a.font + ".*"))
+                for p in sorted(EXTRA.glob(font_name + ".*"))
                 if p.suffix in (".ttf", ".otf", ".ttc")
             ),
             None,
         )
-        if path is None and a.font in ("gothic", "rounded"):
+        if path is None and font_name in ("gothic", "rounded"):
             path = next(
                 Path("/System/Library/Fonts").glob(
-                    "*角* W6.ttc" if a.font == "gothic" else "*丸* W4.ttc"
+                    "*角* W6.ttc" if font_name == "gothic" else "*丸* W4.ttc"
                 ),
                 None,
             )
     if not path or not path.is_file():
         raise ValueError(
-            f"{a.font} unavailable: install in {EXTRA} or supply --font-file"
+            f"{font_name} unavailable: install in {EXTRA} or supply --font-file"
         )
-    return ImageFont.truetype(path, 320)
+    return path
+
+
+def typeface(a):
+    path = resolve_font_path(a.font, a.font_file)
+    return ImageFont.truetype(path, 320) if path else None
 
 
 def glyph(font, c):
@@ -70,7 +75,7 @@ def glyph(font, c):
 def piece(a, p, font, wood):
     _, fill, edge = THEMES[a.theme]
     k = p.piece_type
-    ink = (180, 25, 24) if k > 8 and a.promoted_color == "red" else (24, 16, 11)
+    color = (180, 25, 24) if k > 8 and a.promoted_color == "red" else (24, 16, 11)
     im = (
         wood.copy()
         if a.piece in ("wood", "thin")
@@ -85,17 +90,17 @@ def piece(a, p, font, wood):
         )
     if not font or k in (10, 11, 12):
         name = a.font if not font else "一字駒"
-        im.paste(ink, (0, 0, 256, 256), load_set(name)[key_for(p)])
+        im.paste(color, (0, 0, 256, 256), load_set(name)[key_for(p)])
         text = f"{name}/{key_for(p)}"
     else:
-        text = (g.TWO if a.double else shogi.PIECE_JAPANESE_SYMBOLS)[k]
+        text = (TWO if a.double else shogi.PIECE_JAPANESE_SYMBOLS)[k]
         if p.color:
             text = text.replace("玉", "王")
         text = "".join(glyph(font, c) or "" for c in text)
         if text:
-            g.ink(im, font, text, ink, 2)
+            ink(im, font, text, color, 2)
         else:
-            g.tokin(im, ink, 2)
+            tokin(im, color, 2)
             text = "と (brush)"
     return im, text
 
@@ -123,7 +128,7 @@ def board_texture(a, w, h, rng):
     color, _, ink = THEMES[a.theme]
     im = panel(w, h, color)
     if a.board == "wood":
-        im = g.grain(rng, rng.choice(g.GRAINS), (226, 167, 91), 1600).resize(im.size)
+        im = grain(rng, rng.choice(GRAINS), (226, 167, 91), 1600).resize(im.size)
     elif a.board == "sheet":
         im = panel(w, h, "#f6d994" if a.theme == "amber" else color)
     d = ImageDraw.Draw(im)

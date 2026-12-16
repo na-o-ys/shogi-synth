@@ -3,14 +3,12 @@ import math
 import os
 import random
 
-import bpy
 import shogi
-from bpy_extras.object_utils import world_to_camera_view
-from mathutils import Matrix, Vector
 from PIL import Image
 
-from .. import generate as g
+from ..piece_sets import key_for
 from ..positions import DY, WIDTHS, X, Y
+from ..textures import ASSETS, grain
 from . import art
 from . import hands as reserve
 
@@ -19,8 +17,13 @@ def window_position(a):
     return (-6, 10, 12) if a.mount == "wall" else (-6, 5, 13)
 
 
-def build(a, board, tmp, backend=None):
-    mesh = backend or g
+def build(a, board, tmp=None, backend=None):
+    if backend is None:
+        import bpy
+
+        from .. import generate as mesh
+    else:
+        mesh = backend
 
     def memo(key, create):
         return backend.memo(key, create) if backend else create()
@@ -34,7 +37,7 @@ def build(a, board, tmp, backend=None):
         suffix = "bmp" if a.renderer == "fast" else "png"
         path = tmp / f"texture{len(bpy.data.materials)}.{suffix}"
         im.save(path)
-        m = g.material(path)
+        m = mesh.material(path)
         if flat:
             tree = m.node_tree
             shader = tree.nodes.new("ShaderNodeEmission")
@@ -63,7 +66,7 @@ def build(a, board, tmp, backend=None):
     block("Grid", 0, 0, 0, w, h, depth, base)
     wooden = memo(
         "wood",
-        lambda: g.grain(
+        lambda: grain(
             random.Random(0) if backend else rng,
             "fine_grained_wood",
             (244, 199, 123),
@@ -107,7 +110,7 @@ def build(a, board, tmp, backend=None):
             a.font_file,
             a.double,
             a.promoted_color,
-            g.key_for(p),
+            key_for(p),
         )
 
         def paint():
@@ -307,7 +310,7 @@ def build(a, board, tmp, backend=None):
         wall_z = -depth - 0.24
         plaster = memo(
             "plaster",
-            lambda: g.grain(
+            lambda: grain(
                 random.Random(1) if backend else rng,
                 "fabric_pattern_05",
                 (218, 213, 197),
@@ -329,7 +332,7 @@ def build(a, board, tmp, backend=None):
         walnut = material(
             memo(
                 "walnut",
-                lambda: g.grain(
+                lambda: grain(
                     random.Random(2) if backend else rng,
                     "lacquered_cherry_wood",
                     (112, 67, 41),
@@ -408,12 +411,10 @@ def build(a, board, tmp, backend=None):
     if screen:
         back = art.panel(1, 1, "#0d1823")
     elif a.board == "wood":
-        back = memo(
-            "wood_table_001", lambda: Image.open(g.ASSETS / "wood_table_001.jpg")
-        )
+        back = memo("wood_table_001", lambda: Image.open(ASSETS / "wood_table_001.jpg"))
     else:
         back = memo(
-            "fabric_pattern_05", lambda: Image.open(g.ASSETS / "fabric_pattern_05.jpg")
+            "fabric_pattern_05", lambda: Image.open(ASSETS / "fabric_pattern_05.jpg")
         )
     mesh.box(
         "Backdrop",
@@ -431,6 +432,10 @@ def build(a, board, tmp, backend=None):
 
 
 def camera(scene, a):
+    import bpy
+    from bpy_extras.object_utils import world_to_camera_view
+    from mathutils import Matrix, Vector
+
     cam = bpy.data.objects.new("Camera", bpy.data.cameras.new("Camera"))
     scene.collection.objects.link(cam)
     scene.camera = cam
@@ -477,6 +482,8 @@ def camera(scene, a):
 
 
 def render(a, board, tmp):
+    import bpy
+
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
     scene.render.engine = "CYCLES"
