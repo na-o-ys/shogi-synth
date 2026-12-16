@@ -529,7 +529,9 @@ def metadata(a, board, labels, w, h, font, project, top):
             row["tag"] = top(badge)
         pieces.append(row)
     style = {
-        k: v for k, v in vars(a).items() if k not in ("directory", "sfen", "font_file")
+        k: v
+        for k, v in vars(a).items()
+        if k not in ("directory", "sfen", "font_file", "dry_run")
     }
     style["typeface"] = font
     data = {

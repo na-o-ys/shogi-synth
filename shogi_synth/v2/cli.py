@@ -1,6 +1,7 @@
 """Paired Cycles and Metal scene generator for domain experiments."""
 
 import argparse
+import json
 import multiprocessing
 import random
 import re
@@ -41,98 +42,128 @@ OPTIONS = {
 
 
 def parse(argv=None):
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument(
+    p = argparse.ArgumentParser(
+        description=__doc__,
+        usage="%(prog)s (DIRECTORY | --sfen-only | --dry-run) [options]",
+        epilog="Example: %(prog)s out/wood --preset physical --renderer metal --count 8",
+    )
+    output = p.add_argument_group("Output and rendering")
+    output.add_argument(
+        "directory", type=Path, nargs="?", help="New JPEG/JSON pairs by seed"
+    )
+    mode = output.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print resolved settings as JSON lines without generating positions or images",
+    )
+    mode.add_argument(
+        "--sfen-only",
+        action="store_true",
+        help="Print one SFEN per line without rendering",
+    )
+    output.add_argument(
         "--renderer",
         choices=("cycles", "fast", "metal"),
         default="fast",
         help="Blender fast (default), denoised cycles, or macOS metal",
     )
-    p.add_argument(
-        "--jobs", type=int, default=1, help="Worker processes, e.g. 4 for fast"
+    output.add_argument(
+        "--jobs", type=int, default=1, help="Worker processes (default 1)"
     )
-    p.add_argument(
-        "--passes", action="store_true", help="Save object IDs and camera depth (metal)"
+    output.add_argument(
+        "--passes", action="store_true", help="Save labels and depth in NPZ (Metal)"
     )
-    p.add_argument("directory", type=Path, nargs="?")
-    p.add_argument(
-        "--sfen-only",
-        action="store_true",
-        help="Print one SFEN per line without Blender",
+    position = p.add_argument_group("Position")
+    position.add_argument(
+        "--position", choices=("legacy", "suisho"), help="Move sampler (default legacy)"
     )
-    p.add_argument(
-        "--position",
-        choices=("legacy", "suisho"),
-        help="Move sampler (default: legacy)",
+    position.add_argument(
+        "--position-seed", type=int, help="Pin the position across scene seeds"
     )
-    p.add_argument(
-        "--position-seed", type=int, help="Pin the position across all scene seeds"
+    group = position.add_mutually_exclusive_group()
+    group.add_argument("--sfen", help="Use an explicit position")
+    group.add_argument("--plies", type=int, help="Maximum number of moves")
+    scene = p.add_argument_group(
+        "Scene",
+        "Explicit values override the preset. Use physical for the original wood scene.",
     )
-    p.add_argument("--preset", choices=(*PRESETS, "random"), default="physical")
-    for key, spec in OPTIONS.items():
-        p.add_argument(
-            "--" + key,
-            **({"choices": spec} if isinstance(spec, tuple) else {"type": spec}),
-        )
+    scene.add_argument(
+        "--preset",
+        choices=("random", *PRESETS),
+        default="random",
+        help="Random cross-combinations per seed (default), or a fixed starting scene",
+    )
+    hands = p.add_argument_group("Hands and count tags")
+    camera = p.add_argument_group("Camera")
+    photo = p.add_argument_group("Metal photography")
+    for target, keys in (
+        (scene, ("board", "piece", "font")),
+        (hands, ("hands", "counts")),
+        (camera, ("projection",)),
+    ):
+        for key in keys:
+            target.add_argument("--" + key, choices=OPTIONS[key])
+    camera.add_argument("--elevation", type=float, help="Degrees (3..90)")
+    camera.add_argument("--azimuth", type=float, help="Degrees (-360..360)")
     for key, choices in AXES.items():
-        p.add_argument("--" + key.replace("_", "-"), choices=choices)
-    group = p.add_mutually_exclusive_group()
-    group.add_argument("--sfen")
-    group.add_argument("--plies", type=int)
-    p.add_argument("--font-file", type=Path)
-    p.add_argument(
+        hands.add_argument("--" + key.replace("_", "-"), choices=choices)
+    scene.add_argument("--font-file", type=Path)
+    scene.add_argument(
         "--double",
         action="store_true",
         help="Two-character lettering for scalable fonts",
     )
-    p.add_argument("--tag", choices=("red", "black", "times"), default="red")
-    p.add_argument("--tag-corner", choices=("top", "bottom"), default="top")
-    p.add_argument("--tag-one", action="store_true")
-    p.add_argument("--promoted-color", choices=("red", "black"), default="red")
-    p.add_argument("--mount", choices=("table", "wall"))
-    p.add_argument("--bar-material", choices=("ui", "wood"), default="ui")
-    p.add_argument("--theme", choices=("amber", "mint", "ice"), default="amber")
-    p.add_argument("--coordinates", action=argparse.BooleanOptionalAction, default=None)
-    p.add_argument(
+    hands.add_argument("--tag", choices=("red", "black", "times"), default="red")
+    hands.add_argument("--tag-corner", choices=("top", "bottom"), default="top")
+    hands.add_argument("--tag-one", action="store_true")
+    scene.add_argument("--promoted-color", choices=("red", "black"), default="red")
+    scene.add_argument("--mount", choices=("table", "wall"))
+    hands.add_argument("--bar-material", choices=("ui", "wood"), default="ui")
+    scene.add_argument("--theme", choices=("amber", "mint", "ice"), default="amber")
+    scene.add_argument(
+        "--coordinates", action=argparse.BooleanOptionalAction, default=None
+    )
+    photo.add_argument(
         "--randomize-photo",
         action=argparse.BooleanOptionalAction,
         default=None,
         help="Metal: vary reflections, noise and perspective optics (on for preset random)",
     )
-    p.add_argument(
+    photo.add_argument(
         "--dof",
         action=argparse.BooleanOptionalAction,
         default=None,
         help="Thin-lens depth of field (Metal perspective only)",
     )
-    p.add_argument(
+    photo.add_argument(
         "--focus-square", help="Focus on the board plane at a USI square, e.g. 5e"
     )
-    for name, default, low, high in [
-        ("sensor-mm", None, 1.0, 60),
-        ("focal-mm", None, 0.1, 250),
-        ("f-stop", None, 0.7, 64),
-        ("focus-mm", None, 1.0, 1e6),
-        ("board-width-mm", None, 50.0, 5000),
-        ("reflection", None, 0.0, 8),
-        ("sensor-noise", None, 0.0, 24),
-        ("seed", 0, 0, 999999999),
-        ("count", 1, 1, 1000000),
-        ("width", None, 128, 8192),
-        ("height", None, 128, 8192),
-        ("samples", 5, 1, 4096),
-        ("columns", 2, 1, 4),
-        ("margin", 0.25, 0.0, 3),
-        ("thickness", None, 0.002, 1),
-        ("slope", None, 0.0, 25),
-        ("scale", 0.96, 0.5, 1.1),
-        ("jitter", None, 0, 0.3),
-        ("rotation", None, 0.0, 45),
-        ("hand-jitter", 0.0, 0.0, 0.35),
-        ("hand-rotation", 0.0, 0.0, 180),
-        ("tag-size", 0.39, 0.22, 0.58),
-        ("lens", None, 20.0, 150),
-        ("padding", 0.045, 0.005, 0.35),
+    for target, name, default, low, high, label in [
+        (photo, "sensor-mm", None, 1.0, 60, "Active sensor long edge (mm)"),
+        (photo, "focal-mm", None, 0.1, 250, "Physical focal length (mm)"),
+        (photo, "f-stop", None, 0.7, 64, "Aperture f-number"),
+        (photo, "focus-mm", None, 1.0, 1e6, "Axial focus distance (mm)"),
+        (photo, "board-width-mm", None, 50.0, 5000, "Full board width (mm)"),
+        (photo, "reflection", None, 0.0, 8, "Reflection multiplier"),
+        (photo, "sensor-noise", None, 0.0, 24, "Noise level"),
+        (output, "seed", 0, 0, 999999999, "First scene seed"),
+        (output, "count", 1, 1, 1000000, "Number of scenes"),
+        (output, "width", None, 128, 8192, "Width (px)"),
+        (output, "height", None, 128, 8192, "Height (px)"),
+        (output, "samples", 5, 1, 4096, "Blender samples"),
+        (hands, "columns", 2, 1, 4, "Hand columns"),
+        (hands, "margin", 0.25, 0.0, 3, "Gap in square widths"),
+        (scene, "thickness", None, 0.002, 1, "Rear thickness in square widths"),
+        (scene, "slope", None, 0.0, 25, "Piece slope (degrees)"),
+        (scene, "scale", 0.96, 0.5, 1.1, "Piece scale"),
+        (scene, "jitter", None, 0, 0.3, "Position jitter in squares"),
+        (scene, "rotation", None, 0.0, 45, "Rotation std. dev. (degrees)"),
+        (hands, "hand-jitter", 0.0, 0.0, 0.35, "Jitter relative to spacing"),
+        (hands, "hand-rotation", 0.0, 0.0, 180, "Rotation std. dev. (degrees)"),
+        (hands, "tag-size", 0.39, 0.22, 0.58, "Relative tag size"),
+        (camera, "lens", None, 20.0, 150, "36 mm equivalent focal length (mm)"),
+        (camera, "padding", 0.045, 0.005, 0.35, "Frame padding fraction"),
     ]:
 
         def bounded(value, lo=low, hi=high):
@@ -143,7 +174,16 @@ def parse(argv=None):
                 raise argparse.ArgumentTypeError(f"expected {lo}..{hi}")
             return number
 
-        p.add_argument("--" + name, type=bounded, default=default, metavar="N")
+        detail = f"{low}..{high}"
+        if default is not None:
+            detail += f", default {default}"
+        target.add_argument(
+            "--" + name,
+            type=bounded,
+            default=default,
+            metavar="N",
+            help=f"{label} ({detail})",
+        )
     args = p.parse_args(argv)
     if args.focus_square is not None and not re.fullmatch(
         "[1-9][a-i]", args.focus_square
@@ -168,10 +208,22 @@ def parse(argv=None):
         args.dof = True
     if (optics or args.dof) and args.renderer != "metal":
         p.error("optics require --renderer metal")
-    if (optics or args.dof) and (
+    if (optics or args.dof or args.lens is not None) and (
         args.projection == "ortho" or (args.preset == "app" and args.projection is None)
     ):
-        p.error("optics require --projection perspective")
+        p.error("lens and optics require --projection perspective")
+    # Do not silently discard a requested focal length on random orthographic frames.
+    if (
+        args.preset == "random"
+        and args.projection is None
+        and (optics or args.lens is not None)
+    ):
+        args.projection = "perspective"
+    if (
+        args.focal_mm is not None
+        and not 20 <= 36 * args.focal_mm / (args.sensor_mm or 7.2) <= 150
+    ):
+        p.error("physical lens and sensor must give --lens in 20..150 mm")
     if args.lens is None:
         args.lens = 55.0
     if not 1 <= args.jobs <= 64:
@@ -184,8 +236,8 @@ def parse(argv=None):
         or args.sensor_noise is not None
     ):
         p.error("photo controls require --renderer metal")
-    if args.sfen_only != (args.directory is None):
-        p.error("supply an output directory or --sfen-only, exclusively")
+    if (args.sfen_only or args.dry_run) != (args.directory is None):
+        p.error("choose an output directory, --sfen-only or --dry-run")
     if args.sfen is not None and (args.position or args.position_seed is not None):
         p.error("--sfen cannot be combined with --position or --position-seed")
     args.position = "sfen" if args.sfen is not None else args.position or "legacy"
@@ -266,10 +318,6 @@ def resolve(args, seed):
                 a.focal_mm = a.lens * a.sensor_mm / 36.0
             else:
                 a.lens = 36.0 * a.focal_mm / a.sensor_mm
-                if not 20 <= a.lens <= 150:
-                    raise ValueError(
-                        "physical lens and sensor must give --lens in 20..150 mm"
-                    )
             if a.f_stop is None:
                 a.f_stop = (
                     random.Random(f"aperture:{seed}").uniform(1.6, 2.4)
@@ -310,6 +358,10 @@ def main(argv=None):
     settings = (
         resolve(args, seed) for seed in range(args.seed, args.seed + args.count)
     )
+    if args.dry_run:
+        for a in settings:
+            print(json.dumps(vars(a), ensure_ascii=False, default=str))
+        return
     pairs = boards(settings, args.position)
     if args.sfen_only:
         for _, board in pairs:

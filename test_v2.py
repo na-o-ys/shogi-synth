@@ -11,6 +11,57 @@ from shogi_synth.v2.validate import check
 
 
 class PairedScenes(unittest.TestCase):
+    def test_default_preset(self):
+        for renderer in ("metal", "fast"):
+            opts = [".", "--renderer", renderer]
+            default = parse(opts)
+            explicit = parse([*opts, "--preset=random"])
+            for seed in range(32):
+                self.assertEqual(resolve(default, seed), resolve(explicit, seed))
+        wood = resolve(parse([".", "--renderer", "metal", "--preset", "physical"]), 3)
+        self.assertEqual(
+            (wood.board, wood.piece, wood.hands, wood.elevation),
+            ("wood", "wood", "stands", 53),
+        )
+        self.assertFalse(wood.randomize_photo or wood.dof)
+
+    def test_dry_run(self):
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        stream = io.StringIO()
+        with redirect_stdout(stream), patch("shogi_synth.v2.cli.boards") as sampler:
+            main(
+                [
+                    "--dry-run",
+                    "--renderer",
+                    "metal",
+                    "--seed",
+                    "18",
+                    "--count",
+                    "3",
+                    "--position",
+                    "suisho",
+                    "--mount",
+                    "wall",
+                ]
+            )
+            sampler.assert_not_called()
+        rows = [json.loads(line) for line in stream.getvalue().splitlines()]
+        self.assertEqual([r["seed"] for r in rows], [18, 19, 20])
+        self.assertTrue(
+            all(r["mount"] == "wall" and r["randomize_photo"] for r in rows)
+        )
+
+    def test_random_lens(self):
+        for opts in (["--lens", "25"], ["--focal-mm", "5", "--sensor-mm", "7.2"]):
+            args = parse([".", "--renderer", "metal", *opts])
+            for seed in range(32):
+                a = resolve(args, seed)
+                self.assertEqual(a.projection, "perspective")
+                self.assertAlmostEqual(a.lens, 25)
+
     def test_overrides(self):
         a = resolve(
             parse(
@@ -173,7 +224,9 @@ class PositionSampling(unittest.TestCase):
                 self.assertEqual(
                     vars(resolve(fixed, i)), {**vars(resolve(a, i)), "mount": mount}
                 )
-        self.assertEqual(resolve(parse(["."]), 1).mount, "table")
+        self.assertEqual(
+            resolve(parse([".", "--preset", "physical"]), 1).mount, "table"
+        )
 
     def test_sfen_only(self):
         import io
@@ -217,7 +270,13 @@ class PositionSampling(unittest.TestCase):
 class Renderers(unittest.TestCase):
     def test_options(self):
         self.assertEqual(parse(["."]).renderer, "fast")
-        for bad in (["--passes"], ["--jobs", "0"]):
+        for bad in (
+            ["--passes"],
+            ["--jobs", "0"],
+            ["--dry-run"],
+            ["--projection", "ortho", "--lens", "25"],
+            ["--renderer", "metal", "--focal-mm", "100"],
+        ):
             with self.assertRaises(SystemExit):
                 parse([".", *bad])
 
@@ -353,7 +412,7 @@ class Renderers(unittest.TestCase):
         def settings(*opts, seed=33):
             return resolve(parse([".", "--renderer", "metal", *opts]), seed)
 
-        clean = settings()
+        clean = settings("--preset", "physical")
         self.assertEqual((clean.reflection, clean.sensor_noise), (1, 0))
         a = settings("--preset", "random")
         self.assertTrue(a.randomize_photo)
@@ -388,6 +447,8 @@ class Renderers(unittest.TestCase):
                     "--renderer",
                     "metal",
                     "--passes",
+                    "--preset",
+                    "physical",
                     "--projection",
                     "ortho",
                     "--width",
@@ -432,6 +493,8 @@ class ThinLens(unittest.TestCase):
             ".",
             "--renderer",
             "metal",
+            "--preset",
+            "physical",
             "--sensor-mm",
             "7.2",
             "--focal-mm",
@@ -477,6 +540,8 @@ class ThinLens(unittest.TestCase):
                         str(folder),
                         "--renderer",
                         "metal",
+                        "--preset",
+                        "physical",
                         "--elevation",
                         "17",
                         "--azimuth",
