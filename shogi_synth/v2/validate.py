@@ -1,6 +1,7 @@
 """Check rendered proxies and the logical hand counts separately."""
 
 import json
+import math
 import sys
 from collections import Counter
 from pathlib import Path
@@ -102,6 +103,36 @@ def check_data(data, *, image_size=None, label="frame") -> int:
                 )
         actual[key] += n
     require(actual == expected, "pieces disagree with SFEN")
+    if "props" in data:
+        w, h = data["protected_half_extent"]
+        ids = set()
+        disks = []
+        require(0 < len(data["props"]) <= data["style"]["props_count"], "prop count")
+        for prop in data["props"]:
+            oid = prop["object_id"]
+            require(type(oid) is int and oid > 0 and oid not in ids, "prop ID")
+            ids.add(oid)
+            if "objects" in data:
+                require(
+                    data["objects"].get(str(oid)) == "Prop." + prop["name"], "prop name"
+                )
+            x, y, z = prop["location"]
+            radius = prop["radius"]
+            require(
+                all(map(math.isfinite, (x, y, z, radius, prop["scale"], prop["yaw"])))
+                and radius > 0
+                and prop["scale"] > 0
+                and z == data["table_z"],
+                "prop transform",
+            )
+            require(
+                abs(x) >= w + radius or abs(y) >= h + radius, "prop on board or hands"
+            )
+            require(
+                all(math.hypot(x - u, y - v) >= radius + r for u, v, r in disks),
+                "overlapping props",
+            )
+            disks.append((x, y, radius))
     return sum(actual.values())
 
 

@@ -126,10 +126,19 @@ void *upload(int w, int h, const void *rgba) {
     }
 }
 
-void dropTexture(void *ptr) { CFRelease(ptr); }
+void *uploadVertices(const void *vertices, size_t length) {
+    @autoreleasepool {
+        id<MTLBuffer> buffer = [gpu newBufferWithBytes:vertices
+                                                length:length
+                                               options:MTLResourceStorageModeShared];
+        return (__bridge_retained void *)buffer;
+    }
+}
+
+void dropResource(void *ptr) { CFRelease(ptr); }
 
 int draw(int w, int h, int count, const float *camera, const float *objects, void **images,
-         const float *sheet, size_t sheetBytes, void *rgba, void *aux, float reflection, float noise,
+         void **buffers, const float *sheet, size_t sheetBytes, void *rgba, void *aux, float reflection, float noise,
          uint32_t seed, float focus, float scale) {
     @autoreleasepool {
         if (!msColor || !msDepth || w != color.width || h != color.height) {
@@ -182,10 +191,7 @@ int draw(int w, int h, int count, const float *camera, const float *objects, voi
             [enc setRenderPipelineState:pipelines[s]];
             [enc setDepthStencilState:depthTest];
             [enc setVertexBytes:camera length:64 atIndex:0];
-            if (surface)
-                [enc setVertexBuffer:surface offset:0 atIndex:3];
-            else
-                [enc setVertexBytes:camera length:20 atIndex:3];
+            [enc setVertexBytes:camera length:32 atIndex:3];
             int projection = s == Labels ? Beauty : s;
             [enc setVertexBytes:&projection length:4 atIndex:2];
             if (s == Beauty || s == Labels)
@@ -200,8 +206,18 @@ int draw(int w, int h, int count, const float *camera, const float *objects, voi
                 [enc setVertexBytes:p length:64 atIndex:1];
                 if (s == Beauty)
                     [enc setFragmentTexture:(__bridge id<MTLTexture>)images[i] atIndex:0];
-                int n = (int)p[15] - 1;
-                int vertices = n > 0 ? 6 * (2 * n * n + 4 * n) : 12 * ((int)p[8] - 1);
+                NSUInteger vertices;
+                if (buffers[i]) {
+                    id<MTLBuffer> mesh = (__bridge id<MTLBuffer>)buffers[i];
+                    [enc setVertexBuffer:mesh offset:0 atIndex:3];
+                    vertices = mesh.length / (8 * sizeof(float));
+                } else if (p[15] > 0) {
+                    [enc setVertexBuffer:surface offset:0 atIndex:3];
+                    int n = (int)p[15] - 1;
+                    vertices = 6 * (2 * n * n + 4 * n);
+                } else {
+                    vertices = 12 * ((int)p[8] - 1);
+                }
                 [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:vertices];
             }
             [enc endEncoding];

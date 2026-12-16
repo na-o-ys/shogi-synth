@@ -10,7 +10,7 @@ import threading
 import weakref
 from collections import OrderedDict
 from dataclasses import dataclass
-from functools import cache, wraps
+from functools import cache, lru_cache, wraps
 from pathlib import Path
 from types import SimpleNamespace
 from typing import ClassVar
@@ -21,6 +21,7 @@ from PIL import Image
 
 from ..positions import DY
 from .hands import KINDS
+from .props import Prop, scatter
 from .scene import build, metadata, window_position
 from .validate import check_data
 
@@ -75,11 +76,13 @@ def library():
     lib.deviceInfo.restype = ct.c_int
     lib.upload.argtypes = [ct.c_int, ct.c_int, ct.c_char_p]
     lib.upload.restype = ptr
-    lib.dropTexture.argtypes = [ptr]
-    lib.dropTexture.restype = None
+    lib.uploadVertices.argtypes = [ptr, ct.c_size_t]
+    lib.uploadVertices.restype = ptr
+    lib.dropResource.argtypes = [ptr]
+    lib.dropResource.restype = None
     lib.draw.argtypes = (
         [ct.c_int] * 3
-        + [ptr] * 4
+        + [ptr] * 5
         + [ct.c_size_t, ptr, ptr]
         + [ct.c_float, ct.c_float, ct.c_uint32, ct.c_float, ct.c_float]
     )
@@ -109,9 +112,44 @@ def texture(im):
         if not handle:
             raise MemoryError("Metal texture allocation failed")
         im._metal_handle = handle
-        release = weakref.finalize(im, lib.dropTexture, handle)
+        release = weakref.finalize(im, lib.dropResource, handle)
         release.atexit = False
     return im._metal_handle
+
+
+@dataclass
+class GPUAsset:
+    vertices: int
+    texture: int
+
+
+@lru_cache(maxsize=192)
+def _upload_asset(asset):
+    # Called under draw's lock. Only retain the two GPU resources, not the
+    # decoded pixels or a second copy of the vertex buffer.
+    lib = library()
+    vertices = np.fromfile(asset.mesh, dtype="<f4")
+    if vertices.size != asset.n_verts * 8 or not np.isfinite(vertices).all():
+        raise ValueError(f"Invalid vertex buffer: {asset.mesh}")
+    positions = vertices.reshape(-1, 8)[:, :3]
+    x, y, z = asset.extent
+    if (
+        np.any(np.abs(positions[:, :2]) > np.array([x, y]) / 2 + 0.00005)
+        or abs(positions[:, 2].min()) > 0.0001
+        or positions[:, 2].max() > z + 0.0001
+    ):
+        raise ValueError(f"Mesh outside manifest bounds: {asset.mesh}")
+    with Image.open(asset.texture) as im:
+        tex = lib.upload(*im.size, im.convert("RGBA").tobytes())
+    if not tex:
+        raise MemoryError("Metal prop texture allocation failed")
+    resource = GPUAsset(0, tex)
+    weakref.finalize(resource, lib.dropResource, tex).atexit = False
+    resource.vertices = lib.uploadVertices(vertices.ctypes.data, vertices.nbytes)
+    if not resource.vertices:
+        raise MemoryError("Metal vertex allocation failed")
+    weakref.finalize(resource, lib.dropResource, resource.vertices).atexit = False
+    return resource
 
 
 class Mesh:
@@ -170,6 +208,20 @@ class Mesh:
 class Geometry:
     def __init__(self):
         self.objects = []
+        self.props = []
+        self.view = None
+
+    def scatter(self, a, table_z, floor_half_width):
+        self.table_z = table_z
+        corners = _framing_corners(self.objects)
+        self.view = _camera_from_corners(a, corners)
+        # Include rotated tags, tilted pieces and even unused floor hand slots.
+        w, h = np.abs(corners[:, :2]).max(axis=0)
+        self.protected = [max(floor_half_width, float(w)) + 0.16, float(h) + 0.16]
+        self.props = scatter(
+            a, len(self.objects) + 1, self.protected, table_z, self.view[0]
+        )
+        self.objects.extend(self.props)
 
     def prism(self, name, xy, heights, mat, bevel, repeat=1):
         obj = Mesh(name, xy, heights, mat, repeat)
@@ -201,7 +253,22 @@ class Geometry:
         return images[key]
 
 
+def _framing_corners(objects):
+    return np.array(
+        [
+            p
+            for obj in objects
+            if not obj.name.startswith("Backdrop") and not isinstance(obj, Prop)
+            for p in obj.bounds()
+        ]
+    )
+
+
 def camera(a, objects):
+    return _camera_from_corners(a, _framing_corners(objects))
+
+
+def _camera_from_corners(a, corners):
     az, el = map(math.radians, (a.azimuth, a.elevation))
     axis = np.array(
         [math.sin(az) * math.cos(el), -math.cos(az) * math.cos(el), math.sin(el)]
@@ -213,17 +280,7 @@ def camera(a, objects):
     right /= np.linalg.norm(right)
     up = np.cross(axis, right)
     basis = np.stack([right, up, axis])
-    corners = (
-        np.array(
-            [
-                p
-                for obj in objects
-                if not obj.name.startswith("Backdrop")
-                for p in obj.bounds()
-            ]
-        )
-        @ basis.T
-    )
+    corners = corners @ basis.T
     half = np.array([a.width, a.height]) * 0.5
     ortho = a.projection == "ortho"
     # Blender AUTO fits the longer image dimension to a 36 mm sensor.
@@ -287,7 +344,16 @@ def lens_parameters(a, uniforms, board_width, paper=None):
 def draw(a, objects, uniforms, optics=None, *, passes=None):
     need_aux = a.passes if passes is None else passes
     lib = library()
-    images = (ct.c_void_p * len(objects))(*(texture(o.image) for o in objects))
+    handles = ct.c_void_p * len(objects)
+    images, buffers = handles(), handles()
+    resources = []  # Keep all handles alive through command completion, even on eviction.
+    for i, obj in enumerate(objects):
+        if isinstance(obj, Prop):
+            asset = _upload_asset(obj.asset)
+            resources.append(asset)
+            images[i], buffers[i] = asset.texture, asset.vertices
+        else:
+            images[i] = texture(obj.image)
     instances = np.array([o.instance() for o in objects], dtype=np.float32)
     sheet = next((o.paper.vertices() for o in objects if o.paper), None)
     pixels = np.empty((a.height, a.width, 4), np.uint8)
@@ -299,6 +365,7 @@ def draw(a, objects, uniforms, optics=None, *, passes=None):
         uniforms.ctypes.data,
         instances.ctypes.data,
         images,
+        buffers,
         sheet.ctypes.data if sheet is not None else None,
         sheet.nbytes if sheet is not None else 0,
         pixels.ctypes.data,
@@ -450,13 +517,17 @@ def render_memory(
     ) or want_passes
     geo = Geometry()
     labels, w, h, font = build(a, board, tmp=None, backend=geo)
-    uniforms, project = camera(a, geo.objects)
+    uniforms, project = geo.view or camera(a, geo.objects)
 
     def top(obj):
         return [project(p) for p in obj.world(obj.vertices)]
 
     paper = next((o.paper for o in geo.objects if o.paper), None)
     data = metadata(a, board, labels, w, h, font, project, top, paper)
+    if geo.props:
+        data["props"] = [p.metadata() for p in geo.props]
+        data["protected_half_extent"] = geo.protected
+        data["table_z"] = geo.table_z
     # Match JSON's array representation of Pillow's (family, style) pair.
     if isinstance(font, tuple):
         data["style"]["typeface"] = list(font)

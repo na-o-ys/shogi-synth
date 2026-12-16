@@ -29,6 +29,8 @@ def build_cli_argv(
     for name, value in options.items():
         if value is None:
             continue
+        if name == "props-count" and isinstance(value, (tuple, list)):
+            value = "..".join(map(str, value))
         if (
             name in ("coordinates", "dof") or name.startswith("randomize-")
         ) and isinstance(value, bool):

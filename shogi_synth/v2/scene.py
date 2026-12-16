@@ -257,6 +257,7 @@ def build(a, board, tmp=None, backend=None):
     rim = "#593c28" if a.board == "wood" else dark
     label_font = font.getname() if font else a.font
     outer_w, outer_h = w, h
+    floor_half_width = 0
     stand_z = max(-0.1, 0.05 - depth) if paper else -0.1
     stand_depth = depth + stand_z if paper else depth + 0.05
     for side, hand in enumerate(hands):
@@ -271,6 +272,7 @@ def build(a, board, tmp=None, backend=None):
             area_w = area_h = size - 0.22
             if floor:
                 z = -depth + 0.001
+                floor_half_width = w / 2 + a.margin + size
             else:
                 stand_block("Stand", cx, cy, size, size)
                 z = stand_z + 0.001
@@ -379,7 +381,8 @@ def build(a, board, tmp=None, backend=None):
                     layer,
                 )
                 level += rear
-    if not floor and a.board not in ("wood", "paper"):
+    frame_depth = 0.14 if not floor and a.board in ("sheet", "screen") else 0
+    if frame_depth:
         block(
             "Frame",
             0,
@@ -387,7 +390,7 @@ def build(a, board, tmp=None, backend=None):
             -depth,
             outer_w + 0.34,
             outer_h + 0.34,
-            0.14,
+            frame_depth,
             art.panel(1, 1, rim),
         )
     if a.mount == "wall":
@@ -506,19 +509,26 @@ def build(a, board, tmp=None, backend=None):
         back = memo(
             "fabric_pattern_05", lambda: Image.open(ASSETS / "fabric_pattern_05.jpg")
         )
+    props = backend and getattr(a, "props_count", 0)
+    if props:
+        # The frame sits below the sheet. A table at the top of
+        # the frame would swallow the recessed stands and their hand pieces.
+        depth += frame_depth
     table = mesh.box(
         "Backdrop",
         0,
         0,
-        -depth - (0.08 if paper or floor else 0.31),
+        -depth - (0.08 if paper or floor or props else 0.31),
         180,
         180,
         0.08,
-        material(back, screen and not floor),
+        material(back, screen and not floor and not props),
         0,
         repeat=7,
     )
     finish(table, background)
+    if props:
+        backend.scatter(a, -depth, floor_half_width)
     return labels, w, h, label_font
 
 

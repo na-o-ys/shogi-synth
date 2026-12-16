@@ -44,6 +44,15 @@ OPTIONS = {
 }
 
 
+def _props_count(value):
+    if not re.fullmatch(r"\d+(?:\.\.\d+)?", value):
+        raise argparse.ArgumentTypeError("expected N or MIN..MAX")
+    values = list(map(int, value.split("..")))
+    if not 0 <= values[0] <= values[-1] <= 128:
+        raise argparse.ArgumentTypeError("expected 0 <= MIN <= MAX <= 128")
+    return values[0], values[-1]
+
+
 def parse(argv=None):
     p = argparse.ArgumentParser(
         description=__doc__,
@@ -129,6 +138,17 @@ def parse(argv=None):
     hands.add_argument("--tag-one", action="store_true")
     scene.add_argument("--promoted-color", choices=("red", "black"), default="red")
     scene.add_argument("--mount", choices=("table", "wall"))
+    scene.add_argument(
+        "--props-dir",
+        help="Metal perspective table scenes: packed mesh manifest directory",
+    )
+    scene.add_argument(
+        "--props-count",
+        type=_props_count,
+        metavar="N|MIN..MAX",
+        default=(5, 12),
+        help="Tabletop props with --props-dir (default 5..12, 0 disables)",
+    )
     hands.add_argument("--bar-material", choices=("ui", "wood"), default="ui")
     scene.add_argument("--theme", choices=("amber", "mint", "ice"), default="amber")
     scene.add_argument(
@@ -204,6 +224,8 @@ def parse(argv=None):
             help=f"{label} ({detail})",
         )
     args = p.parse_args(argv)
+    if args.props_dir and args.renderer != "metal":
+        p.error("--props-dir requires --renderer metal")
     if args.focus_square is not None and not re.fullmatch(
         "[1-9][a-i]", args.focus_square
     ):
@@ -405,6 +427,12 @@ def resolve(args, seed):
     del a.randomize_appearance
     if surfaces:
         a.appearance = surfaces
+    if a.props_dir and a.mount == "table" and a.projection == "perspective":
+        a.props_count = random.Random(f"props-count:{seed}").randint(*a.props_count)
+    else:
+        a.props_count = 0
+    if not a.props_count:
+        del a.props_count, a.props_dir
     portrait = a.hands == "bars"
     a.width = a.width or (800 if portrait else 1120)
     a.height = a.height or (1200 if portrait else 800)

@@ -126,12 +126,24 @@ void paperVertex(uint id, constant Instance &o, device const float *sheet, threa
     v.flags = float3(0, edge || back ? -o.style.z : o.style.z, o.surface.z);
 }
 
+void meshVertex(uint id, constant Instance &o, device const float *vertices, thread Vertex &v) {
+    device const float *q = vertices + 8 * id;
+    float2x2 rot = float2x2(float2(cos(o.origin.w), sin(o.origin.w)),
+                            float2(-sin(o.origin.w), cos(o.origin.w)));
+    v.world = o.origin.xyz + o.shape.x * float3(rot * float2(q[0], q[1]), q[2]);
+    v.normal = float3(rot * float2(q[3], q[4]), q[5]);
+    v.uv = float2(q[6], q[7]); // Packed UVs already use the texture's top-left origin.
+    v.flags = float3(-1, -o.style.z, o.surface.z);
+}
+
 vertex Vertex project(uint id [[vertex_id]], constant Camera &c [[buffer(0)]],
                       constant Instance &o [[buffer(1)]], constant uint &shadow [[buffer(2)]],
-                      device const float *sheet [[buffer(3)]]) {
+                      device const float *vertices [[buffer(3)]]) {
     Vertex v;
     if (o.surface.w > 0.)
-        paperVertex(id, o, sheet, v);
+        paperVertex(id, o, vertices, v);
+    else if (o.surface.w < 0.)
+        meshVertex(id, o, vertices, v);
     else
         prismVertex(id, o, v);
     float3 p = v.world;
@@ -177,6 +189,8 @@ fragment float4 shade(Vertex v [[stage_in]], texture2d<float> tex [[texture(0)]]
     constexpr sampler linearSampler(address::repeat, filter::linear, mip_filter::linear,
                                     max_anisotropy(4));
     float3 rgb = tex.sample(linearSampler, v.uv, bias(-.5)).rgb;
+    if (v.flags.x < 0.)
+        v.normal = normalize(v.normal);
     if (v.flags.x < .5) {
         float3 delta = c.light.xyz - v.world;
         float3 l = normalize(delta);
