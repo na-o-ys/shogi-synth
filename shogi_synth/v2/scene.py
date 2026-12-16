@@ -1,5 +1,6 @@
 import json
 import math
+import os
 import random
 
 import bpy
@@ -14,12 +15,20 @@ from . import art
 from . import hands as reserve
 
 
-def build(a, board, tmp):
-    font = art.typeface(a)
+def build(a, board, tmp, backend=None):
+    mesh = backend or g
+
+    def memo(key, create):
+        return backend.memo(key, create) if backend else create()
+
+    font = memo(("font", a.font, a.font_file), lambda: art.typeface(a))
     rng = random.Random(f"texture:{a.seed}")
 
     def material(im, flat=False):
-        path = tmp / f"texture{len(bpy.data.materials)}.png"
+        if backend:
+            return im, flat
+        suffix = "bmp" if a.renderer == "fast" else "png"
+        path = tmp / f"texture{len(bpy.data.materials)}.{suffix}"
         im.save(path)
         m = g.material(path)
         if flat:
@@ -35,16 +44,28 @@ def build(a, board, tmp):
     screen = a.board == "screen"
 
     def block(name, x, y, top, w, h, d, im, flat=screen):
-        return g.box(
+        return mesh.box(
             name, x, y, top - d, w, h, d, material(im, flat), min(0.035, d * 0.2)
         )
 
     pad = 0.39 if a.coordinates else 0.18
     w, h = 2 * (X + pad), 2 * (Y + pad)
     depth = {"wood": 0.86, "sheet": 0.095, "screen": 0.02}[a.board]
-    base = art.board_texture(a, w, h, rng)
+    variant = a.seed % 8
+    base = memo(
+        ("board", a.board, a.theme, a.coordinates, variant if a.board == "wood" else 0),
+        lambda: art.board_texture(a, w, h, random.Random(variant) if backend else rng),
+    )
     block("Grid", 0, 0, 0, w, h, depth, base)
-    wooden = g.grain(rng, "fine_grained_wood", (244, 199, 123), 768)
+    wooden = memo(
+        "wood",
+        lambda: g.grain(
+            random.Random(0) if backend else rng,
+            "fine_grained_wood",
+            (244, 199, 123),
+            768,
+        ),
+    )
     labels = []
 
     def place(p, square, x, y, z, angle, n=1, scale=1, slot=None, layer=0):
@@ -74,8 +95,27 @@ def build(a, board, tmp):
         if min(heights) <= 0:
             raise ValueError("slope too steep for thickness")
         u, v = rng.randrange(510), rng.randrange(510)
-        im, text = art.piece(a, p, font, wooden.crop((u, v, u + 256, v + 256)))
-        obj = g.prism(
+        key = (
+            "piece",
+            a.piece,
+            a.theme,
+            a.font,
+            a.font_file,
+            a.double,
+            a.promoted_color,
+            g.key_for(p),
+        )
+
+        def paint():
+            if backend:
+                tile = random.Random(str(key))
+                i, j = tile.randrange(510), tile.randrange(510)
+            else:
+                i, j = u, v
+            return art.piece(a, p, font, wooden.crop((i, j, i + 256, j + 256)))
+
+        im, text = memo(key, paint)
+        obj = mesh.prism(
             p.symbol(),
             xy,
             heights,
@@ -106,7 +146,15 @@ def build(a, board, tmp):
             bx = x + dx * math.cos(angle) - dy * math.sin(angle)
             by = y + dx * math.sin(angle) + dy * math.cos(angle)
             badge = block(
-                "Count", bx, by, z + rear + 0.03, bw, size, 0.028, art.tag(a, n), True
+                "Count",
+                bx,
+                by,
+                z + rear + 0.03,
+                bw,
+                size,
+                0.028,
+                memo(("tag", a.tag, n), lambda: art.tag(a, n)),
+                True,
             )
             badge.rotation_euler.z = angle if a.tag_orientation == "piece" else 0
             row["tag_angle_deg"] = (
@@ -156,16 +204,21 @@ def build(a, board, tmp):
             sw = cols * pitch + 0.18 + a.margin
             outer_w = w + 2 * sw
             cx = sign * (w + sw) / 2
-            im = art.panel(sw, h, "#f4deb2" if not screen else "#c6d5de")
-            im = art.write(
-                im,
-                0,
-                (h / 2 - 0.55) * (-1 if side and not flip else 1),
-                ("先 手", "後 手")[side],
-                min(0.39, sw / 3),
-                dark,
-                flip,
-            )
+
+            def draw_reserve(side=side, flip=flip, sw=sw):
+                im = art.panel(sw, h, "#f4deb2" if not screen else "#c6d5de")
+                im = art.write(
+                    im,
+                    0,
+                    (h / 2 - 0.55) * (-1 if side and not flip else 1),
+                    ("先 手", "後 手")[side],
+                    min(0.39, sw / 3),
+                    dark,
+                    flip,
+                )
+                return im
+
+            im = memo(("reserve", sw, h, side, flip, screen), draw_reserve)
             block("Reserve", cx, 0, 0, sw, h, depth, im)
             area_w, area_h = cols * pitch, h - 1.3
             cx = sign * (w / 2 + a.margin + area_w / 2)
@@ -191,25 +244,30 @@ def build(a, board, tmp):
             else:
                 bh = pitch * rows + 0.86 + a.margin
                 outer_h = h + 2 * bh
-                im = art.panel(w, bh, dark)
-                im = art.write(
-                    im,
-                    -w / 2 + 1.5,
-                    (-bh / 2 + 0.4) * (-1 if side and not flip else 1),
-                    ("▲ 先手", "△ 後手")[side],
-                    0.42,
-                    "#ccf3df",
-                    flip,
-                )
-                im = art.write(
-                    im,
-                    w / 2 - 1.48,
-                    (-bh / 2 + 0.4) * (-1 if side and not flip else 1),
-                    ("04:37", "05:00")[side],
-                    0.48,
-                    "white",
-                    flip,
-                )
+
+                def draw_bar(side=side, flip=flip, bh=bh):
+                    im = art.panel(w, bh, dark)
+                    im = art.write(
+                        im,
+                        -w / 2 + 1.5,
+                        (-bh / 2 + 0.4) * (-1 if side and not flip else 1),
+                        ("▲ 先手", "△ 後手")[side],
+                        0.42,
+                        "#ccf3df",
+                        flip,
+                    )
+                    im = art.write(
+                        im,
+                        w / 2 - 1.48,
+                        (-bh / 2 + 0.4) * (-1 if side and not flip else 1),
+                        ("04:37", "05:00")[side],
+                        0.48,
+                        "white",
+                        flip,
+                    )
+                    return im
+
+                im = memo(("bar", w, bh, side, flip), draw_bar)
                 block("Hand bar", 0, -sign * (h + bh) / 2, 0, w, bh, depth, im)
                 cx, cy = 0, -sign * (h / 2 + a.margin + area_h / 2)
         for point in reserve.layout(a, hand, side, area_w, area_h):
@@ -243,8 +301,16 @@ def build(a, board, tmp):
     if a.mount == "wall":
         # Local Y is vertical, Z points into the room. Keep the grid in board coordinates.
         wall_z = -depth - 0.24
-        plaster = g.grain(rng, "fabric_pattern_05", (218, 213, 197), 1536)
-        g.box(
+        plaster = memo(
+            "plaster",
+            lambda: g.grain(
+                random.Random(1) if backend else rng,
+                "fabric_pattern_05",
+                (218, 213, 197),
+                1536,
+            ),
+        )
+        mesh.box(
             "Backdrop",
             0,
             0,
@@ -256,12 +322,22 @@ def build(a, board, tmp):
             0,
             repeat=14,
         )
-        walnut = material(g.grain(rng, "lacquered_cherry_wood", (112, 67, 41), 1024))
+        walnut = material(
+            memo(
+                "walnut",
+                lambda: g.grain(
+                    random.Random(2) if backend else rng,
+                    "lacquered_cherry_wood",
+                    (112, 67, 41),
+                    1024,
+                ),
+            )
+        )
         rail_y = -outer_h / 2 - 1.55
-        g.box(
+        mesh.box(
             "Backdrop.trim", 0, rail_y, wall_z, 100, 0.36, 0.17, walnut, 0.035, repeat=8
         )
-        g.box(
+        mesh.box(
             "Backdrop.panel",
             0,
             rail_y - 10.18,
@@ -274,7 +350,7 @@ def build(a, board, tmp):
             repeat=6,
         )
         # Support each separate slab, including the two hand stands.
-        for obj in list(bpy.context.scene.objects):
+        for obj in list(backend.objects if backend else bpy.context.scene.objects):
             if obj.name.split(".")[0] not in {
                 "Grid",
                 "Stand",
@@ -285,7 +361,7 @@ def build(a, board, tmp):
                 continue
             x, y, z = obj.location
             width, height, _ = obj.dimensions
-            g.box(
+            mesh.box(
                 "Backing",
                 x,
                 y,
@@ -298,27 +374,44 @@ def build(a, board, tmp):
             )
         for x in (-w * 0.35, w * 0.35):
             y = outer_h / 2
-            g.box("Bracket", x, y, wall_z, 0.34, 0.87, 0.07, walnut, 0.03)
-            bpy.ops.mesh.primitive_cylinder_add(
-                vertices=32,
-                radius=0.074,
-                depth=0.04,
-                location=(x, y + 0.25, wall_z + 0.08),
-            )
-            bpy.context.object.data.materials.append(
-                material(art.panel(1, 1, "#cfac68"))
-            )
-            g.box(
+            mesh.box("Bracket", x, y, wall_z, 0.34, 0.87, 0.07, walnut, 0.03)
+            if backend:
+                mesh.box(
+                    "Screw",
+                    x,
+                    y + 0.25,
+                    wall_z + 0.06,
+                    0.14,
+                    0.14,
+                    0.04,
+                    material(art.panel(1, 1, "#cfac68")),
+                    0,
+                )
+            else:
+                bpy.ops.mesh.primitive_cylinder_add(
+                    vertices=32,
+                    radius=0.074,
+                    depth=0.04,
+                    location=(x, y + 0.25, wall_z + 0.08),
+                )
+                bpy.context.object.data.materials.append(
+                    material(art.panel(1, 1, "#cfac68"))
+                )
+            mesh.box(
                 "Screw slot", x, y + 0.25, wall_z + 0.101, 0.1, 0.018, 0.006, walnut, 0
             )
         return labels, w, h, label_font
     if screen:
         back = art.panel(1, 1, "#0d1823")
     elif a.board == "wood":
-        back = Image.open(g.ASSETS / "wood_table_001.jpg")
+        back = memo(
+            "wood_table_001", lambda: Image.open(g.ASSETS / "wood_table_001.jpg")
+        )
     else:
-        back = Image.open(g.ASSETS / "fabric_pattern_05.jpg")
-    g.box(
+        back = memo(
+            "fabric_pattern_05", lambda: Image.open(g.ASSETS / "fabric_pattern_05.jpg")
+        )
+    mesh.box(
         "Backdrop",
         0,
         0,
@@ -386,7 +479,10 @@ def render(a, board, tmp):
     scene.cycles.samples = a.samples
     scene.cycles.seed = a.seed % 1000000
     scene.cycles.max_bounces = 3
-    scene.cycles.use_denoising = True
+    scene.cycles.use_denoising = a.renderer != "fast"
+    if a.jobs > 1:
+        scene.render.threads_mode = "FIXED"
+        scene.render.threads = max(1, (os.cpu_count() or 1) // a.jobs)
     scene.render.resolution_percentage = 100
     scene.render.resolution_x, scene.render.resolution_y = a.width, a.height
     scene.render.image_settings.file_format = "JPEG"
@@ -394,11 +490,30 @@ def render(a, board, tmp):
     scene.render.filepath = str(tmp / "frame.jpg")
     labels, w, h, font = build(a, board, tmp)
     project = camera(scene, a)
-    grid = [[project((i - X, Y - j * DY, 0)) for i in range(10)] for j in range(10)]
 
     def top(obj):
         vs = obj.data.vertices
         return [project(obj.matrix_world @ v.co) for v in list(vs)[len(vs) // 2 :]]
+
+    data = metadata(a, board, labels, w, h, font, project, top)
+    scene.world = bpy.data.worlds.new("Ambient")
+    scene.world.color = (0.43,) * 3
+    light = bpy.data.lights.new("Window", "AREA")
+    light.energy = 1250
+    light.size = 7
+    lamp = bpy.data.objects.new("Window", light)
+    scene.collection.objects.link(lamp)
+    lamp.location = (-6, 10, 12) if a.mount == "wall" else (-6, 5, 13)
+    lamp.rotation_euler = (-lamp.location).to_track_quat("-Z", "Y").to_euler()
+    scene.view_settings.view_transform = "Standard"
+    bpy.ops.render.render(write_still=True)
+    (tmp / "frame.json").write_text(
+        json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    )
+
+
+def metadata(a, board, labels, w, h, font, project, top):
+    grid = [[project((i - X, Y - j * DY, 0)) for i in range(10)] for j in range(10)]
 
     pieces = []
     for row, obj, badge in labels:
@@ -433,17 +548,4 @@ def render(a, board, tmp):
             for x, y in [(-1, 1), (1, 1), (1, -1), (-1, -1)]
         ],
     }
-    scene.world = bpy.data.worlds.new("Ambient")
-    scene.world.color = (0.43,) * 3
-    light = bpy.data.lights.new("Window", "AREA")
-    light.energy = 1250
-    light.size = 7
-    lamp = bpy.data.objects.new("Window", light)
-    scene.collection.objects.link(lamp)
-    lamp.location = (-6, 10, 12) if a.mount == "wall" else (-6, 5, 13)
-    lamp.rotation_euler = (-lamp.location).to_track_quat("-Z", "Y").to_euler()
-    scene.view_settings.view_transform = "Standard"
-    bpy.ops.render.render(write_still=True)
-    (tmp / "frame.json").write_text(
-        json.dumps(data, ensure_ascii=False, indent=2) + "\n"
-    )
+    return data

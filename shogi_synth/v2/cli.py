@@ -1,8 +1,11 @@
-"""Independent Blender scene generator for paired domain experiments."""
+"""Paired Cycles and Metal scene generator for domain experiments."""
 
 import argparse
+import multiprocessing
 import random
 import tempfile
+from concurrent.futures import ProcessPoolExecutor
+from itertools import islice
 from pathlib import Path
 
 from ..piece_sets import FONTS
@@ -38,6 +41,13 @@ OPTIONS = {
 
 def parse(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--renderer", choices=("cycles", "fast", "metal"), default="cycles")
+    p.add_argument(
+        "--jobs", type=int, default=1, help="Worker processes, e.g. 4 for fast"
+    )
+    p.add_argument(
+        "--passes", action="store_true", help="Save object IDs and camera depth (metal)"
+    )
     p.add_argument("directory", type=Path, nargs="?")
     p.add_argument(
         "--sfen-only",
@@ -107,6 +117,10 @@ def parse(argv=None):
 
         p.add_argument("--" + name, type=bounded, default=default, metavar="N")
     args = p.parse_args(argv)
+    if not 1 <= args.jobs <= 64:
+        p.error("--jobs must be 1..64")
+    if args.passes and args.renderer != "metal":
+        p.error("--passes needs --renderer metal")
     if args.sfen_only != (args.directory is None):
         p.error("supply an output directory or --sfen-only, exclusively")
     if args.sfen is not None and (args.position or args.position_seed is not None):
@@ -182,18 +196,38 @@ def main(argv=None):
         for _, board in pairs:
             print(board.sfen())
         return
-    from .scene import render
+    args.directory.mkdir(parents=True, exist_ok=True)
+    if args.jobs == 1:
+        for pair in pairs:
+            print(render_one(pair))
+        return
+    # Never fork a process after Blender or Metal has initialized.
+    with ProcessPoolExecutor(
+        args.jobs, mp_context=multiprocessing.get_context("spawn")
+    ) as pool:
+        while chunk := list(islice(pairs, args.jobs * 8)):
+            for base in pool.map(render_one, chunk):
+                print(base)
+
+
+def render_one(pair):
     from .validate import check
 
-    args.directory.mkdir(parents=True, exist_ok=True)
-    for a, board in pairs:
-        base = a.directory / f"{a.seed:09d}"
-        if any(base.with_suffix(s).exists() for s in (".jpg", ".json")):
-            raise FileExistsError(base)
-        with tempfile.TemporaryDirectory(dir=a.directory) as d:
-            tmp = Path(d)
-            render(a, board, tmp)
-            check(tmp / "frame.json")
-            for suffix in (".jpg", ".json"):
-                (tmp / ("frame" + suffix)).rename(base.with_suffix(suffix))
-        print(base)
+    a, board = pair
+    if a.renderer == "metal":
+        from .metal import render
+    else:
+        from .scene import render
+    base = a.directory / f"{a.seed:09d}"
+    suffixes = [".jpg", ".json"]
+    if a.passes:
+        suffixes.insert(0, ".npz")
+    if any(base.with_suffix(s).exists() for s in suffixes):
+        raise FileExistsError(base)
+    with tempfile.TemporaryDirectory(dir=a.directory) as d:
+        tmp = Path(d)
+        render(a, board, tmp)
+        check(tmp / "frame.json")
+        for suffix in suffixes:
+            (tmp / ("frame" + suffix)).rename(base.with_suffix(suffix))
+    return base

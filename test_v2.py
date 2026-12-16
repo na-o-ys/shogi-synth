@@ -1,7 +1,10 @@
 import json
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+import numpy as np
 
 from shogi_synth.v2.cli import main, parse, resolve
 from shogi_synth.v2.validate import check
@@ -209,3 +212,89 @@ class PositionSampling(unittest.TestCase):
         a = parse([".", "--position", "suisho", "--position-seed", "25"])
         self.assertEqual(resolve(a, 5).plies, resolve(a, 11).plies)
         self.assertTrue(20 <= resolve(a, 11).plies <= 120)
+
+
+class Renderers(unittest.TestCase):
+    def test_options(self):
+        self.assertEqual(parse(["."]).renderer, "cycles")
+        for bad in (["--passes"], ["--jobs", "0"]):
+            with self.assertRaises(SystemExit):
+                parse([".", *bad])
+
+    @unittest.skipUnless(sys.platform == "darwin", "Metal backend")
+    def test_geometry_and_masks(self):
+        with TemporaryDirectory() as d:
+
+            def frame(mode, *args):
+                folder = Path(d) / mode
+                main(
+                    [
+                        str(folder),
+                        "--renderer",
+                        mode,
+                        "--width",
+                        "480",
+                        "--height",
+                        "360",
+                        "--font",
+                        "YujiMai",
+                        "--sfen",
+                        "4k4/9/9/9/9/9/9/9/4K4 b RBG2N18Prb3g4s2n4l 1",
+                        *args,
+                    ]
+                )
+                return json.loads((folder / "000000000.json").read_text())
+
+            params = [
+                "--preset",
+                "display",
+                "--mount",
+                "wall",
+                "--elevation",
+                "22",
+                "--azimuth",
+                "46",
+                "--counts",
+                "badge",
+            ]
+            a = frame("fast", *params, "--samples", "1")
+            b = frame("metal", *params, "--passes")
+            np.testing.assert_allclose(
+                a["intersections"], b["intersections"], atol=0.01
+            )
+            with np.load(Path(d) / "metal/000000000.npz") as data:
+                ids, top, depth = data["object_id"], data["top"], data["depth"]
+                self.assertEqual(ids.shape, (360, 480))
+                self.assertTrue(np.all(depth[ids != 0] > 0))
+                for x, y in zip(a["pieces"], b["pieces"], strict=True):
+                    np.testing.assert_allclose(x["top"], y["top"], atol=0.01)
+                    if "tag" in x:
+                        np.testing.assert_allclose(x["tag"], y["tag"], atol=0.01)
+                        self.assertEqual(b["objects"][str(y["tag_id"])], "Count")
+                    self.assertEqual(
+                        y["visible_top_pixels"], np.sum((ids == y["object_id"]) & top)
+                    )
+
+    @unittest.skipUnless(sys.platform == "darwin", "Metal backend")
+    def test_ortho_stack(self):
+        with TemporaryDirectory() as d:
+            main(
+                [
+                    d,
+                    "--renderer",
+                    "metal",
+                    "--passes",
+                    "--preset",
+                    "app",
+                    "--counts",
+                    "stack",
+                    "--font",
+                    "YujiMai",
+                    "--sfen",
+                    "4k4/9/9/9/9/9/9/9/4K4 b 2P 1",
+                ]
+            )
+            rows = json.loads((Path(d) / "000000000.json").read_text())["pieces"]
+            pawns = [r for r in rows if r["symbol"] == "P"]
+            self.assertEqual(pawns[0]["visible_top_pixels"], 0)
+            self.assertGreater(pawns[1]["visible_top_fraction"], 0.98)
