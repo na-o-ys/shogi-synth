@@ -4,9 +4,11 @@
 // One context per renderer process. Python owns the bounded texture cache.
 static id<MTLDevice> gpu;
 static id<MTLCommandQueue> queue;
-static id<MTLRenderPipelineState> pipelines[2];
+enum Pass { Beauty, Shadow, Height, Labels };
+enum { Samples = 4 };
+static id<MTLRenderPipelineState> pipelines[4];
 static id<MTLDepthStencilState> depthTest;
-static id<MTLTexture> color, info, depth, shadowMap, heightMap;
+static id<MTLTexture> color, msColor, msDepth, info, depth, shadowMap, heightMap;
 
 static id<MTLTexture> target(int w, int h, MTLPixelFormat format, BOOL readable) {
     MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
@@ -15,6 +17,20 @@ static id<MTLTexture> target(int w, int h, MTLPixelFormat format, BOOL readable)
                                                                              mipmapped:NO];
     t.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
     t.storageMode = readable ? MTLStorageModeShared : MTLStorageModePrivate;
+    return [gpu newTextureWithDescriptor:t];
+}
+
+// Only the resolved image leaves tile memory on Apple GPUs.
+static id<MTLTexture> multisample(int w, int h, MTLPixelFormat format) {
+    MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
+                                                                                 width:w
+                                                                                height:h
+                                                                             mipmapped:NO];
+    t.textureType = MTLTextureType2DMultisample;
+    t.sampleCount = Samples;
+    t.storageMode =
+        [gpu supportsFamily:MTLGPUFamilyApple1] ? MTLStorageModeMemoryless : MTLStorageModePrivate;
+    t.usage = MTLTextureUsageRenderTarget;
     return [gpu newTextureWithDescriptor:t];
 }
 
@@ -32,14 +48,21 @@ int initialize(const char *source) {
             NSLog(@"%@", err);
             return 2;
         }
-        for (int s = 0; s < 2; s++) {
+        for (int s = Beauty; s <= Labels; s++) {
+            if (s == Height) {
+                pipelines[s] = pipelines[Shadow];
+                continue;
+            }
             MTLRenderPipelineDescriptor *p = [MTLRenderPipelineDescriptor new];
             p.vertexFunction = [lib newFunctionWithName:@"project"];
             p.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
-            if (!s) {
+            if (s == Beauty) {
+                p.rasterSampleCount = Samples;
                 p.fragmentFunction = [lib newFunctionWithName:@"shade"];
                 p.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
-                p.colorAttachments[1].pixelFormat = MTLPixelFormatRG32Float;
+            } else if (s == Labels) {
+                p.fragmentFunction = [lib newFunctionWithName:@"labels"];
+                p.colorAttachments[0].pixelFormat = MTLPixelFormatRG32Float;
             }
             pipelines[s] = [gpu newRenderPipelineStateWithDescriptor:p error:&err];
             if (!pipelines[s]) {
@@ -87,44 +110,59 @@ void dropTexture(void *ptr) { CFRelease(ptr); }
 int draw(int w, int h, int count, const float *camera, const float *objects, void **images,
          void *rgba, void *aux) {
     @autoreleasepool {
-        if (!info || !depth || w != color.width || h != color.height) {
+        if (!msColor || !msDepth || w != color.width || h != color.height) {
             color = target(w, h, MTLPixelFormatRGBA8Unorm, YES);
+            msColor = multisample(w, h, MTLPixelFormatRGBA8Unorm);
+            msDepth = multisample(w, h, MTLPixelFormatDepth32Float);
+        }
+        if (!color || !msColor || !msDepth)
+            return 1;
+        // ID and depth must describe one physical surface at the pixel centre.
+        // Averaging across an edge would generate spurious labels.
+        if (aux && (!depth || w != info.width || h != info.height)) {
             info = target(w, h, MTLPixelFormatRG32Float, YES);
             depth = target(w, h, MTLPixelFormatDepth32Float, NO);
         }
-        if (!color || !info || !depth)
+        if (aux && (!info || !depth))
             return 1;
         id<MTLCommandBuffer> cmd = [queue commandBuffer];
-        for (int s = 2; s >= 0; --s) {
+        id<MTLTexture> depths[] = {msDepth, shadowMap, heightMap, depth};
+        for (int s = aux ? Labels : Height; s >= Beauty; --s) {
             MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
-            pass.depthAttachment.texture = s == 2 ? heightMap : (s ? shadowMap : depth);
+            pass.depthAttachment.texture = depths[s];
             pass.depthAttachment.loadAction = MTLLoadActionClear;
             pass.depthAttachment.clearDepth = 1;
-            pass.depthAttachment.storeAction = s ? MTLStoreActionStore : MTLStoreActionDontCare;
-            if (!s) {
-                for (int i = 0; i < 2; ++i) {
-                    pass.colorAttachments[i].texture = i ? info : color;
-                    pass.colorAttachments[i].loadAction = MTLLoadActionClear;
-                    pass.colorAttachments[i].clearColor =
-                        i ? MTLClearColorMake(0, 0, 0, 0) : MTLClearColorMake(.68, .68, .68, 1);
-                    pass.colorAttachments[i].storeAction =
-                        (i && !aux) ? MTLStoreActionDontCare : MTLStoreActionStore;
-                }
+            pass.depthAttachment.storeAction =
+                (s == Shadow || s == Height) ? MTLStoreActionStore : MTLStoreActionDontCare;
+            MTLRenderPassColorAttachmentDescriptor *output = pass.colorAttachments[0];
+            if (s == Beauty) {
+                output.texture = msColor;
+                output.resolveTexture = color;
+                output.loadAction = MTLLoadActionClear;
+                output.clearColor = MTLClearColorMake(.68, .68, .68, 1);
+                output.storeAction = MTLStoreActionMultisampleResolve;
+            } else if (s == Labels) {
+                output.texture = info;
+                output.loadAction = MTLLoadActionClear;
+                output.clearColor = MTLClearColorMake(0, 0, 0, 0);
+                output.storeAction = MTLStoreActionStore;
             }
             id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:pass];
-            [enc setRenderPipelineState:pipelines[s != 0]];
+            [enc setRenderPipelineState:pipelines[s]];
             [enc setDepthStencilState:depthTest];
             [enc setVertexBytes:camera length:64 atIndex:0];
-            [enc setVertexBytes:&s length:4 atIndex:2];
-            if (!s) {
+            int projection = s == Labels ? Beauty : s;
+            [enc setVertexBytes:&projection length:4 atIndex:2];
+            if (s == Beauty || s == Labels)
+                [enc setFragmentBytes:camera length:64 atIndex:0];
+            if (s == Beauty) {
                 [enc setFragmentTexture:shadowMap atIndex:1];
                 [enc setFragmentTexture:heightMap atIndex:2];
-                [enc setFragmentBytes:camera length:64 atIndex:0];
             }
             for (int i = 0; i < count; ++i) {
                 const float *p = objects + 12 * i;
                 [enc setVertexBytes:p length:48 atIndex:1];
-                if (!s)
+                if (s == Beauty)
                     [enc setFragmentTexture:(__bridge id<MTLTexture>)images[i] atIndex:0];
                 [enc drawPrimitives:MTLPrimitiveTypeTriangle
                         vertexStart:0

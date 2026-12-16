@@ -298,3 +298,53 @@ class Renderers(unittest.TestCase):
             pawns = [r for r in rows if r["symbol"] == "P"]
             self.assertEqual(pawns[0]["visible_top_pixels"], 0)
             self.assertGreater(pawns[1]["visible_top_fraction"], 0.98)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Metal backend")
+    def test_coverage_preserves_discrete_labels(self):
+        from PIL import Image
+
+        from shogi_synth.v2.metal import Geometry, camera, draw
+
+        a = resolve(
+            parse(
+                [
+                    ".",
+                    "--preset",
+                    "app",
+                    "--renderer",
+                    "metal",
+                    "--passes",
+                    "--width",
+                    "257",
+                    "--height",
+                    "193",
+                ]
+            ),
+            0,
+        )
+        geo = Geometry()
+        for size, level, color in [(8, 0, "black"), (4, 1, "white")]:
+            geo.box(
+                color,
+                0,
+                0,
+                level,
+                size,
+                size,
+                0.1,
+                (Image.new("RGB", (8, 8), color), True),
+                0,
+            )
+        geo.objects[-1].rotation_euler.z = 0.27
+        uniforms, _ = camera(a, geo.objects)
+        rgba, aux = draw(a, geo.objects, uniforms)
+        # The diagonal white edge produces partial coverage over black,
+        # while IDs and depth at pixel centres stay on one of the two planes.
+        crop = np.s_[30:163, 62:195]
+        colors = rgba[crop][:, :, 0]
+        self.assertGreater(np.count_nonzero((colors > 0) & (colors < 255)), 100)
+        ids, depths = aux[crop].transpose(2, 0, 1)
+        np.testing.assert_array_equal(np.unique(ids), [1, 2])
+        np.testing.assert_allclose(depths, np.where(ids == 1, 39.9, 38.9), atol=0.0001)
+        a.passes = False
+        np.testing.assert_array_equal(rgba, draw(a, geo.objects, uniforms)[0])

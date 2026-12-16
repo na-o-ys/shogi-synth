@@ -12,7 +12,7 @@ struct Instance {
 struct Vertex {
     float4 position [[position]];
     float3 world;
-    float2 uv;
+    float2 uv [[sample_perspective]];
     float3 normal;
     float2 flags [[flat]];
 };
@@ -113,16 +113,18 @@ float ambientOcclusion(depth2d<float> heights, float3 p) {
     }
     return occ / 8.;
 }
-struct Output {
-    float4 color [[color(0)]];
-    float2 info [[color(1)]];
-};
-fragment Output shade(Vertex v [[stage_in]], texture2d<float> tex [[texture(0)]],
+fragment float2 labels(Vertex v [[stage_in]], constant Camera &c [[buffer(0)]]) {
+    return float2(v.flags.y, c.axis.w - dot(v.world, c.axis.xyz));
+}
+
+// Sample the mipmapped glyphs and grid at each covered subpixel as well
+// as resolving geometry coverage at the board and piece silhouettes.
+fragment float4 shade(Vertex v [[stage_in]], texture2d<float> tex [[texture(0)]],
                       depth2d<float> depth [[texture(1)]], depth2d<float> heights [[texture(2)]],
                       constant Camera &c [[buffer(0)]]) {
     constexpr sampler linearSampler(address::repeat, filter::linear, mip_filter::linear,
                                     max_anisotropy(4));
-    float3 rgb = tex.sample(linearSampler, v.uv).rgb;
+    float3 rgb = tex.sample(linearSampler, v.uv, bias(-.5)).rgb;
     if (v.flags.x < .5) {
         float3 delta = c.light.xyz - v.world;
         float3 l = normalize(delta);
@@ -144,5 +146,5 @@ fragment Output shade(Vertex v [[stage_in]], texture2d<float> tex [[texture(0)]]
                         direct * vis * spec * .105 / max(ndv, .35);
         rgb = 1.055 * pow(linear, float3(1. / 2.4)) - .055;
     }
-    return {float4(rgb, 1), float2(v.flags.y, c.axis.w - dot(v.world, c.axis.xyz))};
+    return float4(rgb, 1);
 }
