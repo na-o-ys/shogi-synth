@@ -7,8 +7,8 @@ static id<MTLCommandQueue> queue;
 enum Pass { Beauty, Shadow, Height, Labels };
 enum { Samples = 4 };
 static id<MTLRenderPipelineState> pipelines[4];
-static id<MTLComputePipelineState> sensor;
-static id<MTLTexture> noisy;
+static id<MTLComputePipelineState> sensor, lens;
+static id<MTLTexture> noisy, blurred;
 static id<MTLDepthStencilState> depthTest;
 static id<MTLTexture> color, msColor, msDepth, info, depth, shadowMap, heightMap;
 
@@ -74,7 +74,9 @@ int initialize(const char *source) {
         }
         sensor = [gpu newComputePipelineStateWithFunction:[lib newFunctionWithName:@"sensorNoise"]
                                                     error:&err];
-        if (!sensor) {
+        lens = [gpu newComputePipelineStateWithFunction:[lib newFunctionWithName:@"defocus"]
+                                                  error:&err];
+        if (!sensor || !lens) {
             NSLog(@"%@", err);
             return 4;
         }
@@ -116,7 +118,8 @@ void *upload(int w, int h, const void *rgba) {
 void dropTexture(void *ptr) { CFRelease(ptr); }
 
 int draw(int w, int h, int count, const float *camera, const float *objects, void **images,
-         void *rgba, void *aux, float reflection, float noise, uint32_t seed) {
+         void *rgba, void *aux, float reflection, float noise, uint32_t seed, float focus,
+         float scale) {
     @autoreleasepool {
         if (!msColor || !msDepth || w != color.width || h != color.height) {
             color = target(w, h, MTLPixelFormatRGBA8Unorm, YES);
@@ -127,15 +130,15 @@ int draw(int w, int h, int count, const float *camera, const float *objects, voi
             return 1;
         // ID and depth must describe one physical surface at the pixel centre.
         // Averaging across an edge would generate spurious labels.
-        if (aux && (!depth || w != info.width || h != info.height)) {
+        if ((aux || scale > 0) && (!depth || w != info.width || h != info.height)) {
             info = target(w, h, MTLPixelFormatRG32Float, YES);
             depth = target(w, h, MTLPixelFormatDepth32Float, NO);
         }
-        if (aux && (!info || !depth))
+        if ((aux || scale > 0) && (!info || !depth))
             return 1;
         id<MTLCommandBuffer> cmd = [queue commandBuffer];
         id<MTLTexture> depths[] = {msDepth, shadowMap, heightMap, depth};
-        for (int s = aux ? Labels : Height; s >= Beauty; --s) {
+        for (int s = (aux || scale > 0) ? Labels : Height; s >= Beauty; --s) {
             MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
             pass.depthAttachment.texture = depths[s];
             pass.depthAttachment.loadAction = MTLLoadActionClear;
@@ -179,29 +182,47 @@ int draw(int w, int h, int count, const float *camera, const float *objects, voi
             }
             [enc endEncoding];
         }
-        // Noise is sampled once per output pixel, after the MSAA resolve.
-        if (noise > 0) {
-            if (noisy.width != w || noisy.height != h) {
+        // Resolve coverage, then lens blur, then sensor noise. Never filter labels.
+        id<MTLTexture> result = color;
+        for (int stage = 0; stage < 2; stage++) {
+            if (stage == 0 && scale <= 0)
+                continue;
+            if (stage == 1 && noise <= 0)
+                continue;
+            id<MTLTexture> output = stage == 0 ? blurred : noisy;
+            if (output.width != w || output.height != h) {
                 MTLTextureDescriptor *t = [MTLTextureDescriptor
                     texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                                  width:w
                                                 height:h
                                              mipmapped:NO];
-                t.usage = MTLTextureUsageShaderWrite;
+                t.usage = MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
                 t.storageMode = MTLStorageModeShared;
-                noisy = [gpu newTextureWithDescriptor:t];
-                if (!noisy)
+                output = [gpu newTextureWithDescriptor:t];
+                if (!output)
                     return 1;
+                if (stage == 0)
+                    blurred = output;
+                else
+                    noisy = output;
             }
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-            [enc setComputePipelineState:sensor];
-            [enc setTexture:color atIndex:0];
-            [enc setTexture:noisy atIndex:1];
-            [enc setBytes:&noise length:sizeof(noise) atIndex:0];
-            [enc setBytes:&seed length:sizeof(seed) atIndex:1];
+            [enc setTexture:result atIndex:0];
+            [enc setTexture:output atIndex:1];
+            if (stage == 0) {
+                [enc setComputePipelineState:lens];
+                [enc setTexture:info atIndex:2];
+                [enc setBytes:&focus length:sizeof(focus) atIndex:0];
+                [enc setBytes:&scale length:sizeof(scale) atIndex:1];
+            } else {
+                [enc setComputePipelineState:sensor];
+                [enc setBytes:&noise length:sizeof(noise) atIndex:0];
+                [enc setBytes:&seed length:sizeof(seed) atIndex:1];
+            }
             [enc dispatchThreadgroups:MTLSizeMake((w + 15) / 16, (h + 15) / 16, 1)
                 threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
             [enc endEncoding];
+            result = output;
         }
         [cmd commit];
         [cmd waitUntilCompleted];
@@ -209,10 +230,10 @@ int draw(int w, int h, int count, const float *camera, const float *objects, voi
             NSLog(@"%@", cmd.error);
             return 2;
         }
-        [(noise > 0 ? noisy : color) getBytes:rgba
-                                  bytesPerRow:w * 4
-                                   fromRegion:MTLRegionMake2D(0, 0, w, h)
-                                  mipmapLevel:0];
+        [result getBytes:rgba
+             bytesPerRow:w * 4
+              fromRegion:MTLRegionMake2D(0, 0, w, h)
+             mipmapLevel:0];
         if (aux)
             [info getBytes:aux
                 bytesPerRow:w * 8

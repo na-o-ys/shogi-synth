@@ -422,3 +422,100 @@ class Renderers(unittest.TestCase):
         self.assertTrue(3 < diff.std() < 7)
         a.seed += 1
         self.assertFalse(np.array_equal(noisy, draw(a, geo.objects, uniforms)[0]))
+
+
+class ThinLens(unittest.TestCase):
+    def test_physical_units(self):
+        from shogi_synth.v2.metal import lens_parameters
+
+        opts = [
+            ".",
+            "--renderer",
+            "metal",
+            "--sensor-mm",
+            "7.2",
+            "--focal-mm",
+            "5",
+            "--focus-mm",
+            "450",
+        ]
+        a = resolve(parse(opts), 0)
+        self.assertAlmostEqual(a.lens, 25)
+        self.assertTrue(a.dof)
+        params = lens_parameters(a, np.ones(16), 9.36)
+        scale = params["coc_scale_px"]
+        for z, diameter in [(300, 2.43), (450, 0), (600, 1.21)]:
+            self.assertAlmostEqual(scale * abs(1 - 450 / z), diameter, places=2)
+        a.f_stop *= 2
+        self.assertAlmostEqual(
+            lens_parameters(a, np.ones(16), 9.36)["coc_scale_px"], scale / 2
+        )
+        a.focus_mm = 5
+        with self.assertRaises(ValueError):
+            lens_parameters(a, np.ones(16), 9.36)
+
+    def test_random_optics_do_not_move_camera(self):
+        args = [".", "--renderer", "metal", "--preset", "random"]
+        for seed in range(20):
+            a = resolve(parse(args), seed)
+            b = resolve(parse([*args, "--no-dof"]), seed)
+            self.assertEqual(a.dof, a.projection == "perspective")
+            self.assertFalse(b.dof)
+            a.dof = False
+            self.assertEqual(a, b)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Metal backend")
+    def test_defocus_and_passes(self):
+        from PIL import Image
+
+        with TemporaryDirectory() as d:
+
+            def run(mode, *extra):
+                folder = Path(d) / mode
+                main(
+                    [
+                        str(folder),
+                        "--renderer",
+                        "metal",
+                        "--elevation",
+                        "17",
+                        "--azimuth",
+                        "0",
+                        "--width",
+                        "640",
+                        "--height",
+                        "480",
+                        "--focal-mm",
+                        "5",
+                        "--focus-square",
+                        "5i",
+                        *extra,
+                    ]
+                )
+                return folder / "000000000"
+
+            off = run("off", "--no-dof", "--passes")
+            on = run("on", "--dof", "--passes")
+            plain = run("plain", "--dof")
+            self.assertEqual(
+                on.with_suffix(".jpg").read_bytes(),
+                plain.with_suffix(".jpg").read_bytes(),
+            )
+            self.assertFalse(
+                np.array_equal(
+                    np.array(Image.open(off.with_suffix(".jpg"))),
+                    np.array(Image.open(on.with_suffix(".jpg"))),
+                )
+            )
+            p = json.loads(on.with_suffix(".json").read_text())["optics"]
+            self.assertLess(p["focus_mm"], p["center_mm"])
+            with (
+                np.load(on.with_suffix(".npz")) as x,
+                np.load(off.with_suffix(".npz")) as y,
+            ):
+                for k in y.files:
+                    np.testing.assert_array_equal(x[k], y[k])
+                z = x["depth"]
+                mask = z > 0
+                expected = p["coc_scale_px"] * abs(1 - p["focus_depth"] / z[mask])
+                np.testing.assert_allclose(x["coc_px"][mask], expected, atol=1e-5)

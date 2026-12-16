@@ -16,6 +16,7 @@ from typing import ClassVar
 import numpy as np
 from PIL import Image
 
+from ..positions import DY
 from .scene import build, metadata, window_position
 
 
@@ -50,7 +51,9 @@ def library():
     lib.dropTexture.argtypes = [ptr]
     lib.dropTexture.restype = None
     lib.draw.argtypes = (
-        [ct.c_int] * 3 + [ptr] * 5 + [ct.c_float, ct.c_float, ct.c_uint32]
+        [ct.c_int] * 3
+        + [ptr] * 5
+        + [ct.c_float, ct.c_float, ct.c_uint32, ct.c_float, ct.c_float]
     )
     if lib.initialize(src.with_suffix(".metal").read_bytes()):
         raise RuntimeError("Metal initialization failed")
@@ -188,7 +191,34 @@ def camera(a, objects):
     return uniforms, project
 
 
-def draw(a, objects, uniforms):
+def lens_parameters(a, uniforms, board_width):
+    # Camera looks down -axis. Depth, including the focus plane, is axial.
+    pitch = a.board_width_mm / board_width
+    distance = float(uniforms[11])
+    if a.focus_mm is None:
+        file, rank = a.focus_square
+        focus = (
+            distance
+            - float(uniforms[8]) * (5 - int(file))
+            - float(uniforms[9]) * (ord("e") - ord(rank)) * DY
+        ) * pitch
+    else:
+        focus = a.focus_mm
+    f = a.focal_mm
+    if focus <= f:
+        raise ValueError("focus distance must exceed the actual focal length")
+    # Diameter = scale * abs(1 - focus_depth / pixel_depth).
+    scale = f * f / (a.f_stop * (focus - f)) * max(a.width, a.height) / a.sensor_mm
+    return {
+        "focus_mm": focus,
+        "center_mm": distance * pitch,
+        "mm_per_unit": pitch,
+        "focus_depth": focus / pitch,
+        "coc_scale_px": scale,
+    }
+
+
+def draw(a, objects, uniforms, optics=None):
     lib = library()
     images = (ct.c_void_p * len(objects))(*(texture(o.image) for o in objects))
     instances = np.array([o.instance() for o in objects], dtype=np.float32)
@@ -206,6 +236,8 @@ def draw(a, objects, uniforms):
         a.reflection,
         a.sensor_noise,
         a.seed,
+        optics["focus_depth"] if optics else 0.0,
+        optics["coc_scale_px"] if optics else 0.0,
     ):
         raise RuntimeError("Metal rendering failed")
     return pixels, aux
@@ -220,14 +252,24 @@ def render(a, board, tmp):
         return [project(p) for p in obj.world(obj.vertices)]
 
     data = metadata(a, board, labels, w, h, font, project, top)
-    pixels, aux = draw(a, geo.objects, uniforms)
+    optics = lens_parameters(a, uniforms, w) if a.dof else None
+    if optics:
+        data["optics"] = optics
+    pixels, aux = draw(a, geo.objects, uniforms, optics)
     Image.frombuffer("RGBX", (a.width, a.height), pixels, "raw", "RGBX", 0, 1).save(
         tmp / "frame.jpg", quality=96, subsampling=0
     )
     if aux is not None:
         signed = aux[:, :, 0].astype(np.int16)
         ids = np.abs(signed)
-        np.savez(tmp / "frame.npz", object_id=ids, top=signed > 0, depth=aux[:, :, 1])
+        depth = aux[:, :, 1]
+        passes = {"object_id": ids, "top": signed > 0, "depth": depth}
+        if optics:
+            ratio = np.divide(
+                optics["focus_depth"], depth, out=np.zeros_like(depth), where=depth > 0
+            )
+            passes["coc_px"] = optics["coc_scale_px"] * np.abs(1 - ratio)
+        np.savez(tmp / "frame.npz", **passes)
         data["objects"] = {o.object_id: o.name for o in geo.objects}
         counts = np.bincount(signed.clip(min=0).ravel(), minlength=len(geo.objects) + 1)
         for row, obj, badge in labels:

@@ -3,6 +3,7 @@
 import argparse
 import multiprocessing
 import random
+import re
 import tempfile
 from concurrent.futures import ProcessPoolExecutor
 from itertools import islice
@@ -96,9 +97,23 @@ def parse(argv=None):
         "--randomize-photo",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Metal: vary reflections and sensor noise per seed (on for preset random)",
+        help="Metal: vary reflections, noise and perspective optics (on for preset random)",
+    )
+    p.add_argument(
+        "--dof",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Thin-lens depth of field (Metal perspective only)",
+    )
+    p.add_argument(
+        "--focus-square", help="Focus on the board plane at a USI square, e.g. 5e"
     )
     for name, default, low, high in [
+        ("sensor-mm", None, 1.0, 60),
+        ("focal-mm", None, 0.1, 250),
+        ("f-stop", None, 0.7, 64),
+        ("focus-mm", None, 1.0, 1e6),
+        ("board-width-mm", None, 50.0, 5000),
         ("reflection", None, 0.0, 8),
         ("sensor-noise", None, 0.0, 24),
         ("seed", 0, 0, 999999999),
@@ -116,7 +131,7 @@ def parse(argv=None):
         ("hand-jitter", 0.0, 0.0, 0.35),
         ("hand-rotation", 0.0, 0.0, 180),
         ("tag-size", 0.39, 0.22, 0.58),
-        ("lens", 55.0, 20.0, 150),
+        ("lens", None, 20.0, 150),
         ("padding", 0.045, 0.005, 0.35),
     ]:
 
@@ -130,6 +145,35 @@ def parse(argv=None):
 
         p.add_argument("--" + name, type=bounded, default=default, metavar="N")
     args = p.parse_args(argv)
+    if args.focus_square is not None and not re.fullmatch(
+        "[1-9][a-i]", args.focus_square
+    ):
+        p.error("--focus-square expects 1a..9i")
+    if args.focus_square and args.focus_mm is not None:
+        p.error("choose --focus-square or --focus-mm")
+    if args.focal_mm is not None and args.lens is not None:
+        p.error("choose --lens (36 mm format) or --focal-mm (physical)")
+    optics = any(
+        v is not None
+        for v in (
+            args.sensor_mm,
+            args.focal_mm,
+            args.f_stop,
+            args.focus_mm,
+            args.focus_square,
+            args.board_width_mm,
+        )
+    )
+    if args.dof is None and optics:
+        args.dof = True
+    if (optics or args.dof) and args.renderer != "metal":
+        p.error("optics require --renderer metal")
+    if (optics or args.dof) and (
+        args.projection == "ortho" or (args.preset == "app" and args.projection is None)
+    ):
+        p.error("optics require --projection perspective")
+    if args.lens is None:
+        args.lens = 55.0
     if not 1 <= args.jobs <= 64:
         p.error("--jobs must be 1..64")
     if args.passes and args.renderer != "metal":
@@ -202,6 +246,46 @@ def resolve(args, seed):
     for key, value in zip(OPTIONS, PRESETS[base], strict=True):
         if getattr(a, key) is None:
             setattr(a, key, value)
+    if a.renderer == "metal":
+        # Random ortho scenes stay orthographic even when toggling blur.
+        if a.projection == "ortho":
+            a.dof = False
+        elif a.dof is None:
+            a.dof = a.randomize_photo
+        if a.projection == "perspective":
+            # Keep the existing framing independent of sensor size, unless
+            # the caller explicitly specifies a physical focal length.
+            if a.sensor_mm is None:
+                # A manual physical focal length needs a stable reference sensor.
+                a.sensor_mm = (
+                    random.Random(f"sensor-size:{seed}").uniform(6.0, 9.6)
+                    if a.randomize_photo and a.focal_mm is None
+                    else 7.2
+                )
+            if a.focal_mm is None:
+                a.focal_mm = a.lens * a.sensor_mm / 36.0
+            else:
+                a.lens = 36.0 * a.focal_mm / a.sensor_mm
+                if not 20 <= a.lens <= 150:
+                    raise ValueError(
+                        "physical lens and sensor must give --lens in 20..150 mm"
+                    )
+            if a.f_stop is None:
+                a.f_stop = (
+                    random.Random(f"aperture:{seed}").uniform(1.6, 2.4)
+                    if a.randomize_photo
+                    else 1.8
+                )
+            if a.board_width_mm is None:
+                a.board_width_mm = 330.0
+            if a.focus_square is None and a.focus_mm is None:
+                a.focus_square = (
+                    random.Random(f"focus:{seed}").choice(
+                        [f"{i}{j}" for i in "456" for j in "def"]
+                    )
+                    if a.randomize_photo
+                    else "5e"
+                )
     hand_rng = random.Random(f"hand-style:{seed}")
     for key, choices in AXES.items():
         choice = hand_rng.choice(choices) if a.preset == "random" else choices[0]

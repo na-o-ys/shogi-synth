@@ -178,3 +178,60 @@ kernel void sensorNoise(texture2d<float, access::read> src [[texture(0)]],
     float3 gain = sqrt((signal + .012) / .226) * pow(.555 / (rgb + .055), float3(1.4));
     dst.write(float4(rgb + n * min(gain, 2.) * (sigma / 255.), 1.), p);
 }
+
+// Signed radius in output pixels. Uncovered background is at infinity.
+float coc(float z, float focus, float scale) { return .5 * scale * (z > 0 ? 1. - focus / z : 1.); }
+
+kernel void defocus(texture2d<float, access::sample> src [[texture(0)]],
+                    texture2d<float, access::write> dst [[texture(1)]],
+                    texture2d<float, access::sample> info [[texture(2)]],
+                    constant float &focus [[buffer(0)]], constant float &scale [[buffer(1)]],
+                    uint2 p [[thread_position_in_grid]]) {
+    if (p.x >= src.get_width() || p.y >= src.get_height())
+        return;
+    constexpr sampler point(coord::pixel, address::clamp_to_edge, filter::nearest);
+    constexpr sampler linear(coord::pixel, address::clamp_to_edge, filter::linear);
+    float2 center = float2(p) + .5;
+    float signedRadius = coc(info.read(p).y, focus, scale);
+    float r = abs(signedRadius);
+    if (r < .04) {
+        dst.write(src.read(p), p);
+        return;
+    }
+    // Work in approximate linear light. A disk has per-axis variance r²/4.
+    // Match this with a compact kernel to avoid overblurring subpixel CoCs.
+    float3 sum = 0.;
+    float weights = 0.;
+    if (r <= 1.5) {
+        float w = r * r * .125;
+        for (int i = -1; i <= 1; i++)
+            for (int j = -1; j <= 1; j++) {
+                float2 uv = center + float2(i, j);
+                float weight = (i == 0 ? 1. - 2. * w : w) * (j == 0 ? 1. - 2. * w : w);
+                float other = coc(info.sample(point, uv).y, focus, scale);
+                if (signedRadius > 0 && other < signedRadius - .5)
+                    continue;
+                float3 rgb = src.sample(point, uv).rgb;
+                sum += weight * rgb * rgb;
+                weights += weight;
+            }
+    } else {
+        // Sample a disk, rejecting foreground intrusions behind sharp edges.
+        float2 ray = float2(1., 0.);
+        float3 rgb = src.read(p).rgb;
+        sum = rgb * rgb;
+        weights = 1.;
+        int taps = r < 4. ? 24 : 64;
+        for (int i = 0; i < taps; i++) {
+            float2 uv = center + ray * sqrt((i + .5) / taps) * r;
+            ray = -.73736888 * ray + .67549029 * float2(-ray.y, ray.x);
+            float other = coc(info.sample(point, uv).y, focus, scale);
+            if (signedRadius > 0 && other < signedRadius - max(.5, r * .25))
+                continue;
+            rgb = src.sample(linear, uv).rgb;
+            sum += rgb * rgb;
+            weights++;
+        }
+    }
+    dst.write(float4(sqrt(sum / weights), 1.), p);
+}
