@@ -16,8 +16,39 @@ struct Vertex {
     float3 normal;
     float2 flags [[flat]];
 };
+// Project from the window centre onto the z=0 plane. Reversed height
+// encoded as z/w lets the filter reconstruct the shadow caster height.
 float4 sun(float3 p, float3 light) {
-    return float4((p.xy - p.z * light.xy / light.z) / 14., .5 - p.z / 48., 1.);
+    float w = 1. - p.z / light.z;
+    return float4((p.xy - p.z * light.xy / light.z) / 14., .5 * w - p.z / 48., w);
+}
+
+// Estimate the penumbra from the gap between the surface and its blockers.
+// Distances in this function are measured in board squares.
+float visibility(depth2d<float> depth, float3 p, float3 light) {
+    constexpr sampler nearest(address::clamp_to_edge, filter::nearest);
+    constexpr sampler cmp(address::clamp_to_edge, filter::linear, compare_func::less_equal);
+    float4 clip = sun(p, light);
+    float3 q = clip.xyz / clip.w;
+    float2 uv = .5 + q.xy * float2(.5, -.5);
+    if (any(abs(q.xy) >= 1.))
+        return 1.;
+    float gap = 0.;
+    for (int i = -1; i <= 1; ++i)
+        for (int j = -1; j <= 1; ++j) {
+            float z = depth.sample(nearest, uv + float2(i, j) * (.30 / 28.));
+            gap = max(gap, 48. * (q.z - z));
+        }
+    float radius = clamp(3.5 * gap / light.z, .018, .55);
+    float sum = 0.;
+    // A sunflower disk avoids repeated horizontal and vertical shadow edges.
+    float2 ray = float2(1., 0.);
+    for (int i = 0; i < 25; ++i) {
+        float2 offset = ray * sqrt((i + .5) / 25.) * (radius / 28.);
+        sum += depth.sample_compare(cmp, uv + offset, q.z - .00035);
+        ray = -.73736888 * ray + .67549029 * float2(-ray.y, ray.x);
+    }
+    return sum / 25.;
 }
 vertex Vertex project(uint id [[vertex_id]], constant Camera &c [[buffer(0)]],
                       constant Instance &o [[buffer(1)]], constant uint &shadow [[buffer(2)]]) {
@@ -46,6 +77,8 @@ vertex Vertex project(uint id [[vertex_id]], constant Camera &c [[buffer(0)]],
     v.position = shadow ? sun(p, c.light.xyz)
                         : float4(dot(p, c.right.xyz) * c.right.w, dot(p, c.up.xyz) * c.up.w,
                                  ortho ? d / 256. : d - .1, ortho ? 1. : d);
+    if (shadow == 2)
+        v.position = float4(p.xy / 14., .5 - p.z / 48., 1.);
     v.world = p;
     v.flags = float2(o.style.y, (top && !side ? 1. : -1.) * o.style.z);
     v.uv = (float2(.5, .5) + xy * float2(1, -1)) * o.style.w;
@@ -59,28 +92,57 @@ vertex Vertex project(uint id [[vertex_id]], constant Camera &c [[buffer(0)]],
         v.normal = float3(0, 0, -1);
     return v;
 }
+// Sample the horizon around a point in an overhead height map. Nearby
+// taller objects block both the ambient sky and the glossy reflection.
+float ambientOcclusion(depth2d<float> heights, float3 p) {
+    constexpr sampler point(address::clamp_to_edge, filter::nearest);
+    float2 uv = .5 + p.xy * float2(1., -1.) / 28.;
+    if (any(abs(uv - .5) > .48))
+        return 0.;
+    float occ = 0.;
+    constexpr float2 dirs[] = {{1, 0},  {.707, .707},   {0, 1},  {-.707, .707},
+                               {-1, 0}, {-.707, -.707}, {0, -1}, {.707, -.707}};
+    for (int i = 0; i < 8; ++i) {
+        float horizon = 0.;
+        for (int j = 0; j < 5; ++j) {
+            float r = .06 + .06 * j * j;
+            float h = 48. * (.5 - heights.sample(point, uv + dirs[i] * r / 28.)) - p.z;
+            horizon += smoothstep(.20, 1.8, h / r) * .29;
+        }
+        occ += saturate(horizon);
+    }
+    return occ / 8.;
+}
 struct Output {
     float4 color [[color(0)]];
     float2 info [[color(1)]];
 };
 fragment Output shade(Vertex v [[stage_in]], texture2d<float> tex [[texture(0)]],
-                      depth2d<float> depth [[texture(1)]], constant Camera &c [[buffer(0)]]) {
+                      depth2d<float> depth [[texture(1)]], depth2d<float> heights [[texture(2)]],
+                      constant Camera &c [[buffer(0)]]) {
     constexpr sampler linearSampler(address::repeat, filter::linear, mip_filter::linear,
                                     max_anisotropy(4));
     float3 rgb = tex.sample(linearSampler, v.uv).rgb;
     if (v.flags.x < .5) {
-        constexpr sampler cmp(address::clamp_to_edge, filter::linear, compare_func::less_equal);
-        float3 l = normalize(c.light.xyz);
-        float3 q = sun(v.world, l).xyz;
-        float2 uv = .5 + q.xy * float2(.5, -.5);
-        float illum = 0;
-        for (int i = -1; i <= 1; i++)
-            for (int j = -1; j <= 1; j++)
-                illum += depth.sample_compare(cmp, uv + float2(i, j) / 1536., q.z - .00036);
+        float3 delta = c.light.xyz - v.world;
+        float3 l = normalize(delta);
         float3 eye = c.light.w > 0 ? c.axis.xyz : normalize(c.axis.xyz * c.axis.w - v.world);
-        float spec = pow(saturate(dot(v.normal, normalize(l + eye))), 36.);
-        float diffuse = saturate(dot(l, v.normal));
-        rgb = rgb * sqrt(.38 + .78 * diffuse * illum / 9.) + .065 * spec * illum / 9.;
+        float ndl = saturate(dot(l, v.normal));
+        float ndv = saturate(dot(eye, v.normal));
+        float vis = visibility(depth, v.world, c.light.xyz);
+        // Approximate Cycles' square area light (energy 1250, side 7),
+        // environment reflection and rough dielectric highlight in linear RGB.
+        float direct = (1250. / (M_PI_F * M_PI_F)) * saturate(dot(l, normalize(c.light.xyz))) /
+                       (dot(delta, delta) + 12.);
+        float fresnel = .04 + .35 * pow(1. - ndv, 5.);
+        float spec = pow(saturate(dot(v.normal, normalize(l + eye))), 24.);
+        float3 albedo = pow((rgb + .055) / 1.055, float3(2.4));
+        float occ = v.normal.z > .5 ? ambientOcclusion(heights, v.world) : .15;
+        float sky = 1. - .86 * occ;
+        float gloss = sky * mix(.32, 1., vis);
+        float3 linear = albedo * (.40 * sky + direct * ndl * vis) + .43 * fresnel * gloss +
+                        direct * vis * spec * .105 / max(ndv, .35);
+        rgb = 1.055 * pow(linear, float3(1. / 2.4)) - .055;
     }
     return {float4(rgb, 1), float2(v.flags.y, c.axis.w - dot(v.world, c.axis.xyz))};
 }

@@ -216,7 +216,7 @@ class PositionSampling(unittest.TestCase):
 
 class Renderers(unittest.TestCase):
     def test_options(self):
-        self.assertEqual(parse(["."]).renderer, "cycles")
+        self.assertEqual(parse(["."]).renderer, "fast")
         for bad in (["--passes"], ["--jobs", "0"]):
             with self.assertRaises(SystemExit):
                 parse([".", *bad])

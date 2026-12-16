@@ -15,6 +15,10 @@ from . import art
 from . import hands as reserve
 
 
+def window_position(a):
+    return (-6, 10, 12) if a.mount == "wall" else (-6, 5, 13)
+
+
 def build(a, board, tmp, backend=None):
     mesh = backend or g
 
@@ -503,7 +507,7 @@ def render(a, board, tmp):
     light.size = 7
     lamp = bpy.data.objects.new("Window", light)
     scene.collection.objects.link(lamp)
-    lamp.location = (-6, 10, 12) if a.mount == "wall" else (-6, 5, 13)
+    lamp.location = window_position(a)
     lamp.rotation_euler = (-lamp.location).to_track_quat("-Z", "Y").to_euler()
     scene.view_settings.view_transform = "Standard"
     bpy.ops.render.render(write_still=True)

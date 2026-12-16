@@ -41,7 +41,12 @@ OPTIONS = {
 
 def parse(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--renderer", choices=("cycles", "fast", "metal"), default="cycles")
+    p.add_argument(
+        "--renderer",
+        choices=("cycles", "fast", "metal"),
+        default="fast",
+        help="Blender fast (default), denoised cycles, or macOS metal",
+    )
     p.add_argument(
         "--jobs", type=int, default=1, help="Worker processes, e.g. 4 for fast"
     )

@@ -3,7 +3,6 @@
 import ctypes as ct
 import json
 import math
-import random
 import subprocess
 import sys
 import tempfile
@@ -17,7 +16,7 @@ from typing import ClassVar
 import numpy as np
 from PIL import Image
 
-from .scene import build, metadata
+from .scene import build, metadata, window_position
 
 
 @cache
@@ -173,12 +172,7 @@ def camera(a, objects):
     size = math.ceil(size * 2**25 / 10000) * 10000 / 2**25
     distance = 40 if ortho else size
     focal = scale / size if ortho else scale
-    rng = random.Random(f"light:{a.seed}")
-    light = (
-        rng.uniform(-9, 9),
-        rng.uniform(6, 11) if wall else rng.uniform(-6, 8),
-        rng.uniform(10, 15),
-    )
+    light = window_position(a)
     uniforms = np.array(
         [*right, focal / half[0], *up, focal / half[1], *axis, distance, *light, ortho],
         np.float32,

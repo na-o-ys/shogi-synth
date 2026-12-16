@@ -6,7 +6,7 @@ static id<MTLDevice> gpu;
 static id<MTLCommandQueue> queue;
 static id<MTLRenderPipelineState> pipelines[2];
 static id<MTLDepthStencilState> depthTest;
-static id<MTLTexture> color, info, depth, shadowMap;
+static id<MTLTexture> color, info, depth, shadowMap, heightMap;
 
 static id<MTLTexture> target(int w, int h, MTLPixelFormat format, BOOL readable) {
     MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
@@ -52,7 +52,8 @@ int initialize(const char *source) {
         z.depthCompareFunction = MTLCompareFunctionLess;
         depthTest = [gpu newDepthStencilStateWithDescriptor:z];
         shadowMap = target(2048, 2048, MTLPixelFormatDepth32Float, NO);
-        return !(shadowMap && queue && depthTest);
+        heightMap = target(1024, 1024, MTLPixelFormatDepth32Float, NO);
+        return !(heightMap && shadowMap && queue && depthTest);
     }
 }
 
@@ -94,9 +95,9 @@ int draw(int w, int h, int count, const float *camera, const float *objects, voi
         if (!color || !info || !depth)
             return 1;
         id<MTLCommandBuffer> cmd = [queue commandBuffer];
-        for (int s = 1; s >= 0; --s) {
+        for (int s = 2; s >= 0; --s) {
             MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
-            pass.depthAttachment.texture = s ? shadowMap : depth;
+            pass.depthAttachment.texture = s == 2 ? heightMap : (s ? shadowMap : depth);
             pass.depthAttachment.loadAction = MTLLoadActionClear;
             pass.depthAttachment.clearDepth = 1;
             pass.depthAttachment.storeAction = s ? MTLStoreActionStore : MTLStoreActionDontCare;
@@ -111,12 +112,13 @@ int draw(int w, int h, int count, const float *camera, const float *objects, voi
                 }
             }
             id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:pass];
-            [enc setRenderPipelineState:pipelines[s]];
+            [enc setRenderPipelineState:pipelines[s != 0]];
             [enc setDepthStencilState:depthTest];
             [enc setVertexBytes:camera length:64 atIndex:0];
             [enc setVertexBytes:&s length:4 atIndex:2];
             if (!s) {
                 [enc setFragmentTexture:shadowMap atIndex:1];
+                [enc setFragmentTexture:heightMap atIndex:2];
                 [enc setFragmentBytes:camera length:64 atIndex:0];
             }
             for (int i = 0; i < count; ++i) {
