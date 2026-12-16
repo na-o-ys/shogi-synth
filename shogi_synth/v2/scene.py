@@ -5,7 +5,7 @@ import random
 import bpy
 import shogi
 from bpy_extras.object_utils import world_to_camera_view
-from mathutils import Vector
+from mathutils import Matrix, Vector
 from PIL import Image
 
 from .. import generate as g
@@ -240,6 +240,78 @@ def build(a, board, tmp):
             0.14,
             art.panel(1, 1, rim),
         )
+    if a.mount == "wall":
+        # Local Y is vertical, Z points into the room. Keep the grid in board coordinates.
+        wall_z = -depth - 0.24
+        plaster = g.grain(rng, "fabric_pattern_05", (218, 213, 197), 1536)
+        g.box(
+            "Backdrop",
+            0,
+            0,
+            wall_z - 0.1,
+            180,
+            180,
+            0.1,
+            material(plaster),
+            0,
+            repeat=14,
+        )
+        walnut = material(g.grain(rng, "lacquered_cherry_wood", (112, 67, 41), 1024))
+        rail_y = -outer_h / 2 - 1.55
+        g.box(
+            "Backdrop.trim", 0, rail_y, wall_z, 100, 0.36, 0.17, walnut, 0.035, repeat=8
+        )
+        g.box(
+            "Backdrop.panel",
+            0,
+            rail_y - 10.18,
+            wall_z,
+            100,
+            20,
+            0.08,
+            walnut,
+            0,
+            repeat=6,
+        )
+        # Support each separate slab, including the two hand stands.
+        for obj in list(bpy.context.scene.objects):
+            if obj.name.split(".")[0] not in {
+                "Grid",
+                "Stand",
+                "Wooden bar",
+                "Reserve",
+                "Hand bar",
+            }:
+                continue
+            x, y, z = obj.location
+            width, height, _ = obj.dimensions
+            g.box(
+                "Backing",
+                x,
+                y,
+                wall_z,
+                width - 0.12,
+                height - 0.12,
+                z - wall_z,
+                walnut,
+                0.02,
+            )
+        for x in (-w * 0.35, w * 0.35):
+            y = outer_h / 2
+            g.box("Bracket", x, y, wall_z, 0.34, 0.87, 0.07, walnut, 0.03)
+            bpy.ops.mesh.primitive_cylinder_add(
+                vertices=32,
+                radius=0.074,
+                depth=0.04,
+                location=(x, y + 0.25, wall_z + 0.08),
+            )
+            bpy.context.object.data.materials.append(
+                material(art.panel(1, 1, "#cfac68"))
+            )
+            g.box(
+                "Screw slot", x, y + 0.25, wall_z + 0.101, 0.1, 0.018, 0.006, walnut, 0
+            )
+        return labels, w, h, label_font
     if screen:
         back = art.panel(1, 1, "#0d1823")
     elif a.board == "wood":
@@ -270,10 +342,15 @@ def camera(scene, a):
     cam.rotation_euler = (math.radians(90 - a.elevation), 0, math.radians(a.azimuth))
     bpy.context.view_layer.update()
     direction = cam.rotation_euler.to_matrix() @ Vector((0, 0, 1))
+    if a.mount == "wall":
+        right = Vector((0, 1, 0)).cross(direction).normalized()
+        cam.rotation_euler = (
+            Matrix((right, direction.cross(right), direction)).transposed().to_euler()
+        )
     bounds = [
         obj.matrix_world @ Vector(v)
         for obj in scene.objects
-        if obj.type == "MESH" and obj.name != "Backdrop"
+        if obj.type == "MESH" and not obj.name.startswith("Backdrop")
         for v in obj.bound_box
     ]
 
@@ -363,7 +440,7 @@ def render(a, board, tmp):
     light.size = 7
     lamp = bpy.data.objects.new("Window", light)
     scene.collection.objects.link(lamp)
-    lamp.location = (-6, 5, 13)
+    lamp.location = (-6, 10, 12) if a.mount == "wall" else (-6, 5, 13)
     lamp.rotation_euler = (-lamp.location).to_track_quat("-Z", "Y").to_euler()
     scene.view_settings.view_transform = "Standard"
     bpy.ops.render.render(write_still=True)
