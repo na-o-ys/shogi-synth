@@ -79,7 +79,8 @@ def library():
     lib.dropTexture.restype = None
     lib.draw.argtypes = (
         [ct.c_int] * 3
-        + [ptr] * 5
+        + [ptr] * 4
+        + [ct.c_size_t, ptr, ptr]
         + [ct.c_float, ct.c_float, ct.c_uint32, ct.c_float, ct.c_float]
     )
     if lib.initialize(Path(__file__).with_name("raster.metal").read_bytes()):
@@ -123,14 +124,24 @@ class Mesh:
         self.repeat = repeat
         self.vertices = [(x, y, z) for (x, y), z in zip(xy, heights, strict=True)]
         self.tip = heights[3]
+        self.paper = None
+        self.tilt = None
+        self.gloss = -1
 
     def world(self, points):
         x, y, z = self.location
         u, v = math.cos(self.rotation_euler.z), math.sin(self.rotation_euler.z)
+        if self.tilt is not None:
+            return [
+                self.location + self.tilt @ (u * i - v * j, v * i + u * j, k)
+                for i, j, k in points
+            ]
         return [(x + u * i - v * j, y + v * i + u * j, z + k) for i, j, k in points]
 
     def bounds(self):
         w, h, d = self.dimensions
+        if self.paper is not None:
+            d += float(self.paper.z.max() - self.paper.z.min())
         return self.world(
             [
                 (i * w, j * h, k * d)
@@ -150,6 +161,9 @@ class Mesh:
             self.flat,
             self.object_id,
             self.repeat,
+            *(self.tilt[:2, 2] if self.tilt is not None else (0, 0)),
+            self.gloss,
+            len(self.paper.x) if self.paper else 0,
         )
 
 
@@ -230,20 +244,29 @@ def camera(a, objects):
         f = focal if ortho else focal / (distance - z)
         return [round(float(half[0] + x * f), 4), round(float(half[1] - y * f), 4)]
 
+    # Store the exact 3D-to-pixel mapping for independent checks of nonplanar labels.
+    if a.board == "paper":
+        divisor = np.array([0, 0, 0, 1]) if ortho else np.r_[-axis, distance]
+        project.matrix = np.stack(
+            (
+                np.r_[right * focal, 0] + half[0] * divisor,
+                np.r_[-up * focal, 0] + half[1] * divisor,
+                divisor,
+            )
+        ).tolist()
     return uniforms, project
 
 
-def lens_parameters(a, uniforms, board_width):
+def lens_parameters(a, uniforms, board_width, paper=None):
     # Camera looks down -axis. Depth, including the focus plane, is axial.
     pitch = a.board_width_mm / board_width
     distance = float(uniforms[11])
     if a.focus_mm is None:
         file, rank = a.focus_square
-        focus = (
-            distance
-            - float(uniforms[8]) * (5 - int(file))
-            - float(uniforms[9]) * (ord("e") - ord(rank)) * DY
-        ) * pitch
+        x, y = 5 - int(file), (ord("e") - ord(rank)) * DY
+        focus = (distance - float(uniforms[8]) * x - float(uniforms[9]) * y) * pitch
+        if paper:
+            focus -= float(uniforms[10]) * paper.height(x, y) * pitch
     else:
         focus = a.focus_mm
     f = a.focal_mm
@@ -266,6 +289,7 @@ def draw(a, objects, uniforms, optics=None, *, passes=None):
     lib = library()
     images = (ct.c_void_p * len(objects))(*(texture(o.image) for o in objects))
     instances = np.array([o.instance() for o in objects], dtype=np.float32)
+    sheet = next((o.paper.vertices() for o in objects if o.paper), None)
     pixels = np.empty((a.height, a.width, 4), np.uint8)
     aux = np.empty((a.height, a.width, 2), np.float32) if need_aux else None
     if lib.draw(
@@ -275,6 +299,8 @@ def draw(a, objects, uniforms, optics=None, *, passes=None):
         uniforms.ctypes.data,
         instances.ctypes.data,
         images,
+        sheet.ctypes.data if sheet is not None else None,
+        sheet.nbytes if sheet is not None else 0,
         pixels.ctypes.data,
         aux.ctypes.data if need_aux else None,
         a.reflection,
@@ -429,11 +455,12 @@ def render_memory(
     def top(obj):
         return [project(p) for p in obj.world(obj.vertices)]
 
-    data = metadata(a, board, labels, w, h, font, project, top)
+    paper = next((o.paper for o in geo.objects if o.paper), None)
+    data = metadata(a, board, labels, w, h, font, project, top, paper)
     # Match JSON's array representation of Pillow's (family, style) pair.
     if isinstance(font, tuple):
         data["style"]["typeface"] = list(font)
-    optics = lens_parameters(a, uniforms, w) if a.dof else None
+    optics = lens_parameters(a, uniforms, w, paper) if a.dof else None
     if optics:
         data["optics"] = optics
     pixels, aux = draw(a, geo.objects, uniforms, optics, passes=want_vis)

@@ -7,14 +7,14 @@ struct Camera {
     float4 right, up, axis, light;
 };
 struct Instance {
-    float4 origin, shape, style;
+    float4 origin, shape, style, surface; // normal.xy, gloss (-1 = legacy), mesh width
 };
 struct Vertex {
     float4 position [[position]];
     float3 world;
     float2 uv [[sample_perspective]];
     float3 normal;
-    float2 flags [[flat]];
+    float3 flags [[flat]];
 };
 // Project from the window centre onto the z=0 plane. Reversed height
 // encoded as z/w lets the filter reconstruct the shadow caster height.
@@ -50,8 +50,14 @@ float visibility(depth2d<float> depth, float3 p, float3 light) {
     }
     return sum / 25.;
 }
-vertex Vertex project(uint id [[vertex_id]], constant Camera &c [[buffer(0)]],
-                      constant Instance &o [[buffer(1)]], constant uint &shadow [[buffer(2)]]) {
+// Rotate +Z to the supporting normal without introducing additional yaw.
+float3 tilt(float3 p, float2 n) {
+    float z = sqrt(max(0., 1. - dot(n, n)));
+    float k = dot(n, p.xy);
+    return float3(p.xy + n * (p.z - k / (1. + z)), z * p.z - k);
+}
+
+void prismVertex(uint id, constant Instance &o, thread Vertex &v) {
     uint n = uint(o.style.x), cap = 3 * (n - 2);
     bool side = id >= cap * 2, top = id < cap;
     uint k = id % cap, i = k % 3 == 0 ? 0 : k / 3 + k % 3;
@@ -70,17 +76,8 @@ vertex Vertex project(uint id [[vertex_id]], constant Camera &c [[buffer(0)]],
     float2x2 rot = float2x2(float2(cos(o.origin.w), sin(o.origin.w)),
                             float2(-sin(o.origin.w), cos(o.origin.w)));
     float z = top ? mix(o.shape.z, o.shape.w, xy.y + .5) : 0;
-    float3 p = o.origin.xyz + float3(rot * (xy * o.shape.xy), z);
-    float d = c.axis.w - dot(c.axis.xyz, p);
-    bool ortho = c.light.w > 0;
-    Vertex v;
-    v.position = shadow ? sun(p, c.light.xyz)
-                        : float4(dot(p, c.right.xyz) * c.right.w, dot(p, c.up.xyz) * c.up.w,
-                                 ortho ? d / 256. : d - .1, ortho ? 1. : d);
-    if (shadow == 2)
-        v.position = float4(p.xy / 14., .5 - p.z / 48., 1.);
-    v.world = p;
-    v.flags = float2(o.style.y, (top && !side ? 1. : -1.) * o.style.z);
+    float3 local = float3(rot * (xy * o.shape.xy), z);
+    v.flags = float3(o.style.y, (top && !side ? 1. : -1.) * o.style.z, o.surface.z);
     v.uv = (float2(.5, .5) + xy * float2(1, -1)) * o.style.w;
     v.normal = normalize(float3(rot * float2(0, (o.shape.z - o.shape.w) / o.shape.y), 1));
     if (side) {
@@ -90,6 +87,61 @@ vertex Vertex project(uint id [[vertex_id]], constant Camera &c [[buffer(0)]],
         v.uv = float2(.5 + .4 * (xy.x + xy.y), .998 - .002 * z / o.shape.z);
     } else if (!top)
         v.normal = float3(0, 0, -1);
+    if (any(o.surface.xy != 0.)) {
+        local = tilt(local, o.surface.xy);
+        v.normal = tilt(v.normal, o.surface.xy);
+    }
+    v.world = o.origin.xyz + local;
+}
+
+// The last four strips are the exposed thin edges, excluded from the top mask.
+void paperVertex(uint id, constant Instance &o, device const float *sheet, thread Vertex &v) {
+    constexpr uint2 quad[] = {{0,0}, {1,0}, {1,1}, {0,0}, {1,1}, {0,1}};
+    uint n = uint(o.surface.w) - 1, cell = id / 6;
+    uint2 corner = quad[id % 6];
+    bool back = cell >= n * n && cell < 2 * n * n;
+    if (cell >= n * n)
+        cell -= n * n;
+    bool edge = cell >= n * n;
+    uint2 ij = uint2(cell % n, cell / n) + corner;
+    if (edge) {
+        uint side = cell / n - n;
+        uint t = cell % n + corner.x;
+        ij = side < 2 ? uint2(t, n * side) : uint2(n * (side - 2), t);
+        constexpr float3 normals[] = {{0,-1,0}, {0,1,0}, {-1,0,0}, {1,0,0}};
+        v.normal = normals[side];
+    }
+    device const float *q = sheet + 5 * (ij.y * (n + 1) + ij.x);
+    v.world = float3(q[0], q[1], q[2]);
+    if (edge)
+        v.world.z -= o.shape.z * (1 - corner.y);
+    else
+        v.normal = normalize(float3(q[3], q[4], 1));
+    v.uv = .5 + v.world.xy / o.shape.xy * float2(1, -1);
+    if (back) {
+        v.world.z -= o.shape.z;
+        v.normal = -v.normal;
+        v.uv = float2(.01, .01); // unprinted reverse of the sheet
+    }
+    v.flags = float3(0, edge || back ? -o.style.z : o.style.z, o.surface.z);
+}
+
+vertex Vertex project(uint id [[vertex_id]], constant Camera &c [[buffer(0)]],
+                      constant Instance &o [[buffer(1)]], constant uint &shadow [[buffer(2)]],
+                      device const float *sheet [[buffer(3)]]) {
+    Vertex v;
+    if (o.surface.w > 0.)
+        paperVertex(id, o, sheet, v);
+    else
+        prismVertex(id, o, v);
+    float3 p = v.world;
+    float d = c.axis.w - dot(c.axis.xyz, p);
+    bool ortho = c.light.w > 0;
+    v.position = shadow ? sun(p, c.light.xyz)
+                        : float4(dot(p, c.right.xyz) * c.right.w, dot(p, c.up.xyz) * c.up.w,
+                                 ortho ? d / 256. : d - .1, ortho ? 1. : d);
+    if (shadow == 2)
+        v.position = float4(p.xy / 14., .5 - p.z / 48., 1.);
     return v;
 }
 // Sample the horizon around a point in an overhead height map. Nearby
@@ -138,12 +190,20 @@ fragment float4 shade(Vertex v [[stage_in]], texture2d<float> tex [[texture(0)]]
                        (dot(delta, delta) + 12.);
         float fresnel = .04 + .35 * pow(1. - ndv, 5.);
         float spec = pow(saturate(dot(v.normal, normalize(l + eye))), 24.);
+        float strength = reflection;
+        if (v.flags.z >= 0.) {
+            float polish = v.flags.z;
+            fresnel *= mix(.12, .8, polish);
+            spec = pow(saturate(dot(v.normal, normalize(l + eye))), mix(10., 68., polish));
+            // Limit window glare on ink, including at low grazing angles.
+            strength = min(reflection * mix(.14, 1.18, polish), 1.5) * max(ndv, .35);
+        }
         float3 albedo = pow((rgb + .055) / 1.055, float3(2.4));
         float occ = v.normal.z > .5 ? ambientOcclusion(heights, v.world) : .15;
         float sky = 1. - .86 * occ;
         float gloss = sky * mix(.32, 1., vis);
         float3 linear = albedo * (.40 * sky + direct * ndl * vis) + .43 * fresnel * gloss +
-                        reflection * direct * vis * spec * .105 / max(ndv, .35);
+                        strength * direct * vis * spec * .105 / max(ndv, .35);
         rgb = 1.055 * pow(linear, float3(1. / 2.4)) - .055;
     }
     return float4(rgb, 1);

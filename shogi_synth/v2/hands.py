@@ -163,7 +163,9 @@ def layout(a, hand, side, w, h):
                     yaw += facing.uniform(-math.pi, math.pi)
             scale = min(1, step * (0.72 if a.hand_layout == "messy" else 0.84))
             if a.hand_layout == "auto" and copies == 1:
-                scale = {"stands": 1, "sides": d * 0.83, "bars": 0.91}[a.hands]
+                scale = {"stands": 1, "floor": 1, "sides": d * 0.83, "bars": 0.91}[
+                    a.hands
+                ]
             slots.append(
                 Slot(
                     k,

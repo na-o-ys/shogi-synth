@@ -11,6 +11,7 @@ from itertools import islice
 from pathlib import Path
 
 from ..piece_sets import FONTS
+from .appearance import ROLES, sample
 from .hands import AXES
 from .positions import boards
 
@@ -29,10 +30,12 @@ PRESETS = {
     "app": ("screen", "icon", "bars", "badge", "ortho", 90, 0, "gothic"),
     "tagged": ("wood", "wood", "stands", "badge", "perspective", 53, 12, "錦旗"),
 }
+RANDOM_BOARDS = ("wood", "sheet", "screen")
+RANDOM_HANDS = ("stands", "sides", "bars")
 OPTIONS = {
-    "board": ("wood", "sheet", "screen"),
+    "board": (*RANDOM_BOARDS, "paper"),
     "piece": ("wood", "thin", "magnet", "icon"),
-    "hands": ("stands", "sides", "bars"),
+    "hands": (*RANDOM_HANDS, "floor"),
     "counts": ("individual", "badge", "stack"),
     "projection": ("ortho", "perspective"),
     "elevation": float,
@@ -108,6 +111,13 @@ def parse(argv=None):
     camera.add_argument("--azimuth", type=float, help="Degrees (-360..360)")
     for key, choices in AXES.items():
         hands.add_argument("--" + key.replace("_", "-"), choices=choices)
+    for part in ("appearance", *ROLES):
+        scene.add_argument(
+            "--randomize-" + part,
+            action=argparse.BooleanOptionalAction,
+            help="Metal: vary colors, textures and gloss (" + part + ")",
+        )
+    scene.add_argument("--paper-fold", choices=("none", "center", "cross", "random"))
     scene.add_argument("--font-file", type=Path)
     scene.add_argument(
         "--double",
@@ -137,7 +147,7 @@ def parse(argv=None):
         help="Thin-lens depth of field (Metal perspective only)",
     )
     photo.add_argument(
-        "--focus-square", help="Focus on the board plane at a USI square, e.g. 5e"
+        "--focus-square", help="Focus on the board surface at a USI square, e.g. 5e"
     )
     for target, name, default, low, high, label in [
         (photo, "sensor-mm", None, 1.0, 60, "Active sensor long edge (mm)"),
@@ -154,6 +164,15 @@ def parse(argv=None):
         (output, "samples", 5, 1, 4096, "Blender samples"),
         (hands, "columns", 2, 1, 4, "Hand columns"),
         (hands, "margin", 0.25, 0.0, 3, "Gap in square widths"),
+        (
+            scene,
+            "paper-wave",
+            None,
+            0.0,
+            2.5,
+            "Paper wave and crease amplitude multiplier",
+        ),
+        (scene, "paper-curl", None, 0.0, 2.5, "Paper edge curl multiplier"),
         (scene, "thickness", None, 0.002, 1, "Rear thickness in square widths"),
         (scene, "slope", None, 0.0, 25, "Piece slope (degrees)"),
         (scene, "scale", 0.96, 0.5, 1.1, "Piece scale"),
@@ -228,6 +247,18 @@ def parse(argv=None):
         args.lens = 55.0
     if not 1 <= args.jobs <= 64:
         p.error("--jobs must be 1..64")
+    if args.hands == "floor" and args.mount == "wall":
+        p.error("--hands floor requires --mount table")
+    if args.board != "paper" and any(
+        x is not None for x in (args.paper_fold, args.paper_wave, args.paper_curl)
+    ):
+        p.error("paper controls require --board paper")
+    if args.renderer != "metal" and (
+        args.board == "paper"
+        or args.randomize_appearance
+        or any(getattr(args, "randomize_" + role) for role in ROLES)
+    ):
+        p.error("paper and appearance controls require --renderer metal")
     if args.passes and args.renderer != "metal":
         p.error("--passes needs --renderer metal")
     if args.renderer != "metal" and (
@@ -273,7 +304,7 @@ def resolve(args, seed):
     if a.mount is None:
         a.mount = (
             random.Random(f"mount:{seed}").choice(("table", "wall"))
-            if a.preset == "random"
+            if a.preset == "random" and a.hands != "floor"
             else "table"
         )
     if a.position_seed is None:
@@ -283,8 +314,14 @@ def resolve(args, seed):
     base = a.preset
     if a.preset == "random":
         base = r.choice(list(PRESETS))
-        for key in ("piece", "hands", "counts", "board"):
-            value = r.choice(OPTIONS[key])
+        # Paper and floor are opt-in. Draw even overridden axes to preserve v2 seeds.
+        for key, choices in (
+            ("piece", OPTIONS["piece"]),
+            ("hands", RANDOM_HANDS),
+            ("counts", OPTIONS["counts"]),
+            ("board", RANDOM_BOARDS),
+        ):
+            value = r.choice(choices)
             if getattr(a, key) is None:
                 setattr(a, key, value)
         settings = {
@@ -347,6 +384,27 @@ def resolve(args, seed):
         a.rotation = 2 if a.piece in ("wood", "thin") else 0
     if a.jitter is None:
         a.jitter = 0.035 if a.piece in ("wood", "thin") else 0
+    if a.board == "paper":
+        if a.paper_wave is None:
+            a.paper_wave = 1.0
+        if a.paper_curl is None:
+            a.paper_curl = a.paper_wave
+        if a.paper_fold in (None, "random"):
+            a.paper_fold = random.Random(f"fold:{seed}").choice(
+                ("none", "center", "cross")
+            )
+    else:
+        del a.paper_wave, a.paper_curl, a.paper_fold
+    surfaces = {}
+    for role in ROLES:
+        enabled = vars(a).pop("randomize_" + role)
+        if enabled is None:
+            enabled = a.randomize_appearance
+        if enabled:
+            surfaces[role] = sample(seed, role, a.promoted_color)
+    del a.randomize_appearance
+    if surfaces:
+        a.appearance = surfaces
     portrait = a.hands == "bars"
     a.width = a.width or (800 if portrait else 1120)
     a.height = a.height or (1200 if portrait else 800)

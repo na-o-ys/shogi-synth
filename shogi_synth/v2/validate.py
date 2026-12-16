@@ -5,6 +5,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+import numpy as np
 import shogi
 from PIL import Image
 
@@ -41,6 +42,21 @@ def check_data(data, *, image_size=None, label="frame") -> int:
         data["grid"] == [grid[0][0], grid[0][-1], grid[-1][-1], grid[-1][0]],
         "grid order",
     )
+    if data["style"].get("board") == "paper":
+        from ..positions import DY, X, Y
+
+        surface = data.get("paper", {})
+        z = np.asarray(surface.get("intersection_z"), dtype=float)
+        matrix = np.asarray(surface.get("projection_matrix"), dtype=float)
+        require(z.shape == (10, 10) and matrix.shape == (3, 4), "paper geometry")
+        j, i = np.indices(z.shape)
+        xyz1 = np.stack((i - X, Y - j * DY, z, np.ones_like(z)), axis=-1)
+        q = xyz1 @ matrix.T
+        require(
+            (q[..., 2] > 0).all()
+            and np.allclose(q[..., :2] / q[..., 2:], grid, rtol=0, atol=0.00006),
+            "paper projection",
+        )
     board = shogi.Board(data["sfen"])
     expected = Counter()
     for i, sq in enumerate(shogi.SQUARE_NAMES):

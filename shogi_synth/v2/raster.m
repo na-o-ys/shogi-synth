@@ -129,8 +129,8 @@ void *upload(int w, int h, const void *rgba) {
 void dropTexture(void *ptr) { CFRelease(ptr); }
 
 int draw(int w, int h, int count, const float *camera, const float *objects, void **images,
-         void *rgba, void *aux, float reflection, float noise, uint32_t seed, float focus,
-         float scale) {
+         const float *sheet, size_t sheetBytes, void *rgba, void *aux, float reflection, float noise,
+         uint32_t seed, float focus, float scale) {
     @autoreleasepool {
         if (!msColor || !msDepth || w != color.width || h != color.height) {
             color = target(w, h, MTLPixelFormatRGBA8Unorm, YES);
@@ -148,6 +148,15 @@ int draw(int w, int h, int count, const float *camera, const float *objects, voi
         if ((aux || scale > 0) && (!info || !depth))
             return 1;
         id<MTLCommandBuffer> cmd = [queue commandBuffer];
+        // Same sampled height field in every pass. Each point holds XYZ and -dz/dXY.
+        id<MTLBuffer> surface = nil;
+        if (sheet) {
+            surface = [gpu newBufferWithBytes:sheet
+                                       length:sheetBytes
+                                      options:MTLResourceStorageModeShared];
+            if (!surface)
+                return 1;
+        }
         id<MTLTexture> depths[] = {msDepth, shadowMap, heightMap, depth};
         for (int s = (aux || scale > 0) ? Labels : Height; s >= Beauty; --s) {
             MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -173,6 +182,10 @@ int draw(int w, int h, int count, const float *camera, const float *objects, voi
             [enc setRenderPipelineState:pipelines[s]];
             [enc setDepthStencilState:depthTest];
             [enc setVertexBytes:camera length:64 atIndex:0];
+            if (surface)
+                [enc setVertexBuffer:surface offset:0 atIndex:3];
+            else
+                [enc setVertexBytes:camera length:20 atIndex:3];
             int projection = s == Labels ? Beauty : s;
             [enc setVertexBytes:&projection length:4 atIndex:2];
             if (s == Beauty || s == Labels)
@@ -183,13 +196,13 @@ int draw(int w, int h, int count, const float *camera, const float *objects, voi
                 [enc setFragmentTexture:heightMap atIndex:2];
             }
             for (int i = 0; i < count; ++i) {
-                const float *p = objects + 12 * i;
-                [enc setVertexBytes:p length:48 atIndex:1];
+                const float *p = objects + 16 * i;
+                [enc setVertexBytes:p length:64 atIndex:1];
                 if (s == Beauty)
                     [enc setFragmentTexture:(__bridge id<MTLTexture>)images[i] atIndex:0];
-                [enc drawPrimitives:MTLPrimitiveTypeTriangle
-                        vertexStart:0
-                        vertexCount:12 * ((int)p[8] - 1)];
+                int n = (int)p[15] - 1;
+                int vertices = n > 0 ? 6 * (2 * n * n + 4 * n) : 12 * ((int)p[8] - 1);
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:vertices];
             }
             [enc endEncoding];
         }

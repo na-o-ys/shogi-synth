@@ -8,6 +8,7 @@ from PIL import Image, ImageDraw, ImageFont
 from ..piece_sets import SETS, TTF, key_for, load_set
 from ..positions import DY, X, Y
 from ..textures import GRAINS, TWO, grain, ink, tokin
+from .appearance import texture
 
 THEMES = {
     "amber": ("#efba70", "#ffdf9a", "#49280e"),
@@ -76,9 +77,13 @@ def piece(a, p, font, wood):
     _, fill, edge = THEMES[a.theme]
     k = p.piece_type
     color = (180, 25, 24) if k > 8 and a.promoted_color == "red" else (24, 16, 11)
+    surface = getattr(a, "appearance", {}).get("pieces")
+    if surface:
+        edge = surface["ink"]
+        color = surface["promoted"] if k > 8 else edge
     im = (
         wood.copy()
-        if a.piece in ("wood", "thin")
+        if surface or a.piece in ("wood", "thin")
         else Image.new("RGB", (256, 256), fill if a.piece == "icon" else "#fff4d4")
     )
     if a.piece in ("icon", "magnet"):
@@ -127,7 +132,13 @@ def write(im, x, y, text, size, color, flip=False):
 def board_texture(a, w, h, rng):
     color, _, ink = THEMES[a.theme]
     im = panel(w, h, color)
-    if a.board == "wood":
+    surface = getattr(a, "appearance", {}).get("board")
+    if surface:
+        im = texture(surface, im.size)
+        ink = surface["ink"]
+    elif a.board == "paper":
+        im = panel(w, h, "#faf7eb" if a.theme == "amber" else color)
+    elif a.board == "wood":
         im = grain(rng, rng.choice(GRAINS), (226, 167, 91), 1600).resize(im.size)
     elif a.board == "sheet":
         im = panel(w, h, "#f6d994" if a.theme == "amber" else color)

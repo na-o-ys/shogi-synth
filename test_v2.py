@@ -151,13 +151,18 @@ class HandLayouts(unittest.TestCase):
             args.hand_order,
             args.gote_orientation,
         ) in product(
-            ("stands", "sides", "bars"),
+            ("stands", "sides", "bars", "floor"),
             ("individual", "badge", "stack"),
             AXES["hand_layout"],
             AXES["hand_order"],
             AXES["gote_orientation"],
         ):
-            sizes = {"stands": (5.9, 5.9), "sides": (1.46, 9.38), "bars": (9.38, 3.27)}
+            sizes = {
+                "stands": (5.9, 5.9),
+                "floor": (5.9, 5.9),
+                "sides": (1.46, 9.38),
+                "bars": (9.38, 3.27),
+            }
             w, h = sizes[args.hands]
             slots = layout(args, hand, 1, w, h)
             self.assertEqual(slots, layout(args, hand, 1, w, h))

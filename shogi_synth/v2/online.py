@@ -29,9 +29,9 @@ def build_cli_argv(
     for name, value in options.items():
         if value is None:
             continue
-        if name in ("coordinates", "randomize-photo", "dof") and isinstance(
-            value, bool
-        ):
+        if (
+            name in ("coordinates", "dof") or name.startswith("randomize-")
+        ) and isinstance(value, bool):
             argv.append(f"--{name}" if value else f"--no-{name}")
         elif name in (
             "double",
