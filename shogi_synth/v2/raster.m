@@ -7,6 +7,8 @@ static id<MTLCommandQueue> queue;
 enum Pass { Beauty, Shadow, Height, Labels };
 enum { Samples = 4 };
 static id<MTLRenderPipelineState> pipelines[4];
+static id<MTLComputePipelineState> sensor;
+static id<MTLTexture> noisy;
 static id<MTLDepthStencilState> depthTest;
 static id<MTLTexture> color, msColor, msDepth, info, depth, shadowMap, heightMap;
 
@@ -70,6 +72,12 @@ int initialize(const char *source) {
                 return 3;
             }
         }
+        sensor = [gpu newComputePipelineStateWithFunction:[lib newFunctionWithName:@"sensorNoise"]
+                                                    error:&err];
+        if (!sensor) {
+            NSLog(@"%@", err);
+            return 4;
+        }
         MTLDepthStencilDescriptor *z = [MTLDepthStencilDescriptor new];
         z.depthWriteEnabled = YES;
         z.depthCompareFunction = MTLCompareFunctionLess;
@@ -108,7 +116,7 @@ void *upload(int w, int h, const void *rgba) {
 void dropTexture(void *ptr) { CFRelease(ptr); }
 
 int draw(int w, int h, int count, const float *camera, const float *objects, void **images,
-         void *rgba, void *aux) {
+         void *rgba, void *aux, float reflection, float noise, uint32_t seed) {
     @autoreleasepool {
         if (!msColor || !msDepth || w != color.width || h != color.height) {
             color = target(w, h, MTLPixelFormatRGBA8Unorm, YES);
@@ -156,6 +164,7 @@ int draw(int w, int h, int count, const float *camera, const float *objects, voi
             if (s == Beauty || s == Labels)
                 [enc setFragmentBytes:camera length:64 atIndex:0];
             if (s == Beauty) {
+                [enc setFragmentBytes:&reflection length:sizeof(reflection) atIndex:1];
                 [enc setFragmentTexture:shadowMap atIndex:1];
                 [enc setFragmentTexture:heightMap atIndex:2];
             }
@@ -170,16 +179,40 @@ int draw(int w, int h, int count, const float *camera, const float *objects, voi
             }
             [enc endEncoding];
         }
+        // Noise is sampled once per output pixel, after the MSAA resolve.
+        if (noise > 0) {
+            if (noisy.width != w || noisy.height != h) {
+                MTLTextureDescriptor *t = [MTLTextureDescriptor
+                    texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                 width:w
+                                                height:h
+                                             mipmapped:NO];
+                t.usage = MTLTextureUsageShaderWrite;
+                t.storageMode = MTLStorageModeShared;
+                noisy = [gpu newTextureWithDescriptor:t];
+                if (!noisy)
+                    return 1;
+            }
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            [enc setComputePipelineState:sensor];
+            [enc setTexture:color atIndex:0];
+            [enc setTexture:noisy atIndex:1];
+            [enc setBytes:&noise length:sizeof(noise) atIndex:0];
+            [enc setBytes:&seed length:sizeof(seed) atIndex:1];
+            [enc dispatchThreadgroups:MTLSizeMake((w + 15) / 16, (h + 15) / 16, 1)
+                threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+            [enc endEncoding];
+        }
         [cmd commit];
         [cmd waitUntilCompleted];
         if (cmd.status != MTLCommandBufferStatusCompleted) {
             NSLog(@"%@", cmd.error);
             return 2;
         }
-        [color getBytes:rgba
-            bytesPerRow:w * 4
-             fromRegion:MTLRegionMake2D(0, 0, w, h)
-            mipmapLevel:0];
+        [(noise > 0 ? noisy : color) getBytes:rgba
+                                  bytesPerRow:w * 4
+                                   fromRegion:MTLRegionMake2D(0, 0, w, h)
+                                  mipmapLevel:0];
         if (aux)
             [info getBytes:aux
                 bytesPerRow:w * 8

@@ -92,7 +92,15 @@ def parse(argv=None):
     p.add_argument("--bar-material", choices=("ui", "wood"), default="ui")
     p.add_argument("--theme", choices=("amber", "mint", "ice"), default="amber")
     p.add_argument("--coordinates", action=argparse.BooleanOptionalAction, default=None)
+    p.add_argument(
+        "--randomize-photo",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Metal: vary reflections and sensor noise per seed (on for preset random)",
+    )
     for name, default, low, high in [
+        ("reflection", None, 0.0, 8),
+        ("sensor-noise", None, 0.0, 24),
         ("seed", 0, 0, 999999999),
         ("count", 1, 1, 1000000),
         ("width", None, 128, 8192),
@@ -126,6 +134,12 @@ def parse(argv=None):
         p.error("--jobs must be 1..64")
     if args.passes and args.renderer != "metal":
         p.error("--passes needs --renderer metal")
+    if args.renderer != "metal" and (
+        args.randomize_photo
+        or args.reflection is not None
+        or args.sensor_noise is not None
+    ):
+        p.error("photo controls require --renderer metal")
     if args.sfen_only != (args.directory is None):
         p.error("supply an output directory or --sfen-only, exclusively")
     if args.sfen is not None and (args.position or args.position_seed is not None):
@@ -144,6 +158,22 @@ def resolve(args, seed):
     a = argparse.Namespace(**vars(args))
     r = random.Random(f"scene:{seed}")
     a.seed = seed
+    if a.renderer == "metal":
+        if a.randomize_photo is None:
+            a.randomize_photo = a.preset == "random"
+        # Independent streams keep paired renders aligned when overriding one axis.
+        if a.reflection is None:
+            a.reflection = (
+                random.Random(f"reflection:{seed}").uniform(0.5, 3.5)
+                if a.randomize_photo
+                else 1.0
+            )
+        if a.sensor_noise is None:
+            a.sensor_noise = (
+                random.Random(f"sensor:{seed}").uniform(0.5, 6.0)
+                if a.randomize_photo
+                else 0.0
+            )
     if a.mount is None:
         a.mount = (
             random.Random(f"mount:{seed}").choice(("table", "wall"))

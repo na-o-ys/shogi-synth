@@ -121,7 +121,7 @@ fragment float2 labels(Vertex v [[stage_in]], constant Camera &c [[buffer(0)]]) 
 // as resolving geometry coverage at the board and piece silhouettes.
 fragment float4 shade(Vertex v [[stage_in]], texture2d<float> tex [[texture(0)]],
                       depth2d<float> depth [[texture(1)]], depth2d<float> heights [[texture(2)]],
-                      constant Camera &c [[buffer(0)]]) {
+                      constant Camera &c [[buffer(0)]], constant float &reflection [[buffer(1)]]) {
     constexpr sampler linearSampler(address::repeat, filter::linear, mip_filter::linear,
                                     max_anisotropy(4));
     float3 rgb = tex.sample(linearSampler, v.uv, bias(-.5)).rgb;
@@ -143,8 +143,38 @@ fragment float4 shade(Vertex v [[stage_in]], texture2d<float> tex [[texture(0)]]
         float sky = 1. - .86 * occ;
         float gloss = sky * mix(.32, 1., vis);
         float3 linear = albedo * (.40 * sky + direct * ndl * vis) + .43 * fresnel * gloss +
-                        direct * vis * spec * .105 / max(ndv, .35);
+                        reflection * direct * vis * spec * .105 / max(ndv, .35);
         rgb = 1.055 * pow(linear, float3(1. / 2.4)) - .055;
     }
     return float4(rgb, 1);
+}
+
+// Stateless pixel hash: changing batch order or worker count has no effect.
+uint mixBits(uint x) {
+    x ^= x >> 16;
+    x *= 0x7feb352du;
+    x ^= x >> 15;
+    x *= 0x846ca68bu;
+    return x ^ (x >> 16);
+}
+
+kernel void sensorNoise(texture2d<float, access::read> src [[texture(0)]],
+                        texture2d<float, access::write> dst [[texture(1)]],
+                        constant float &sigma [[buffer(0)]], constant uint &seed [[buffer(1)]],
+                        uint2 p [[thread_position_in_grid]]) {
+    if (p.x >= src.get_width() || p.y >= src.get_height())
+        return;
+    uint key = mixBits(seed) ^ (p.y * src.get_width() + p.x);
+    // Two Box-Muller pairs, shared luminance noise plus weaker color noise.
+    uint2 h = uint2(mixBits(key), mixBits(key + 0x9e3779b9u));
+    float2 radius = sqrt(-2. * log((float2(h >> 16) + .5) / 65536.));
+    float2 angle = float2(h & 65535u) * (2. * M_PI_F / 65536.);
+    float2 a = radius * cos(angle), b = radius * sin(angle);
+    float3 n = .9 * a.x + sqrt(.19) * float3(a.y, b.x, b.y);
+    float3 rgb = src.read(p).rgb;
+    // Approximate signal-dependent shot noise and a constant read floor.
+    // sigma is the pre-JPEG standard deviation at sRGB 0.5, in 8-bit levels.
+    float3 signal = pow((rgb + .055) / 1.055, float3(2.4));
+    float3 gain = sqrt((signal + .012) / .226) * pow(.555 / (rgb + .055), float3(1.4));
+    dst.write(float4(rgb + n * min(gain, 2.) * (sigma / 255.), 1.), p);
 }

@@ -49,7 +49,9 @@ def library():
     lib.upload.restype = ptr
     lib.dropTexture.argtypes = [ptr]
     lib.dropTexture.restype = None
-    lib.draw.argtypes = [ct.c_int] * 3 + [ptr] * 5
+    lib.draw.argtypes = (
+        [ct.c_int] * 3 + [ptr] * 5 + [ct.c_float, ct.c_float, ct.c_uint32]
+    )
     if lib.initialize(src.with_suffix(".metal").read_bytes()):
         raise RuntimeError("Metal initialization failed")
     return lib
@@ -201,6 +203,9 @@ def draw(a, objects, uniforms):
         images,
         pixels.ctypes.data,
         aux.ctypes.data if a.passes else None,
+        a.reflection,
+        a.sensor_noise,
+        a.seed,
     ):
         raise RuntimeError("Metal rendering failed")
     return pixels, aux

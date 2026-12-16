@@ -348,3 +348,77 @@ class Renderers(unittest.TestCase):
         np.testing.assert_allclose(depths, np.where(ids == 1, 39.9, 38.9), atol=0.0001)
         a.passes = False
         np.testing.assert_array_equal(rgba, draw(a, geo.objects, uniforms)[0])
+
+    def test_photo_options(self):
+        def settings(*opts, seed=33):
+            return resolve(parse([".", "--renderer", "metal", *opts]), seed)
+
+        clean = settings()
+        self.assertEqual((clean.reflection, clean.sensor_noise), (1, 0))
+        a = settings("--preset", "random")
+        self.assertTrue(a.randomize_photo)
+        self.assertEqual(a, settings("--preset", "random"))
+        b = settings("--randomize-photo", "--reflection", "0")
+        self.assertEqual((b.reflection, b.sensor_noise), (0, a.sensor_noise))
+        c = settings("--preset", "random", "--no-randomize-photo")
+        self.assertEqual((c.reflection, c.sensor_noise), (1, 0))
+        for field in (
+            "board",
+            "font",
+            "mount",
+            "azimuth",
+            "elevation",
+            "position_seed",
+        ):
+            self.assertEqual(getattr(a, field), getattr(c, field))
+        self.assertNotEqual(
+            a.sensor_noise, settings("--randomize-photo", seed=34).sensor_noise
+        )
+
+    @unittest.skipUnless(sys.platform == "darwin", "Metal backend")
+    def test_photo_signal_and_labels(self):
+        from PIL import Image
+
+        from shogi_synth.v2.metal import Geometry, camera, draw
+
+        a = resolve(
+            parse(
+                [
+                    ".",
+                    "--renderer",
+                    "metal",
+                    "--passes",
+                    "--projection",
+                    "ortho",
+                    "--width",
+                    "257",
+                    "--height",
+                    "193",
+                    "--azimuth",
+                    "50",
+                    "--elevation",
+                    "60",
+                ]
+            ),
+            33,
+        )
+        geo = Geometry()
+        geo.box(
+            "surface", 0, 0, 0, 8, 8, 0.1, (Image.new("RGB", (8, 8), "gray"), False), 0
+        )
+        uniforms, _ = camera(a, geo.objects)
+        base, labels = draw(a, geo.objects, uniforms)
+        a.reflection = 3.0
+        bright, aux = draw(a, geo.objects, uniforms)
+        np.testing.assert_array_equal(labels, aux)
+        self.assertGreater(bright[:, :, :3].mean(), base[:, :, :3].mean() + 1)
+        a.reflection = 1.0
+        a.sensor_noise = 5.0
+        noisy, aux = draw(a, geo.objects, uniforms)
+        np.testing.assert_array_equal(labels, aux)
+        np.testing.assert_array_equal(noisy, draw(a, geo.objects, uniforms)[0])
+        diff = noisy[:, :, :3].astype(float) - base[:, :, :3]
+        self.assertLess(abs(diff.mean()), 0.2)
+        self.assertTrue(3 < diff.std() < 7)
+        a.seed += 1
+        self.assertFalse(np.array_equal(noisy, draw(a, geo.objects, uniforms)[0]))
