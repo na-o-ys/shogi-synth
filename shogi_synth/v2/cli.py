@@ -6,8 +6,8 @@ import tempfile
 from pathlib import Path
 
 from ..piece_sets import FONTS
-from ..positions import position
 from .hands import AXES
+from .positions import boards
 
 PRESETS = {
     "physical": ("wood", "wood", "stands", "individual", "perspective", 53, 12, "錦旗"),
@@ -38,7 +38,20 @@ OPTIONS = {
 
 def parse(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("directory", type=Path)
+    p.add_argument("directory", type=Path, nargs="?")
+    p.add_argument(
+        "--sfen-only",
+        action="store_true",
+        help="Print one SFEN per line without Blender",
+    )
+    p.add_argument(
+        "--position",
+        choices=("legacy", "suisho"),
+        help="Move sampler (default: legacy)",
+    )
+    p.add_argument(
+        "--position-seed", type=int, help="Pin the position across all scene seeds"
+    )
     p.add_argument("--preset", choices=(*PRESETS, "random"), default="physical")
     for key, spec in OPTIONS.items():
         p.add_argument(
@@ -60,7 +73,7 @@ def parse(argv=None):
     p.add_argument("--tag-corner", choices=("top", "bottom"), default="top")
     p.add_argument("--tag-one", action="store_true")
     p.add_argument("--promoted-color", choices=("red", "black"), default="red")
-    p.add_argument("--mount", choices=("table", "wall"), default="table")
+    p.add_argument("--mount", choices=("table", "wall"))
     p.add_argument("--bar-material", choices=("ui", "wood"), default="ui")
     p.add_argument("--theme", choices=("amber", "mint", "ice"), default="amber")
     p.add_argument("--coordinates", action=argparse.BooleanOptionalAction, default=None)
@@ -94,6 +107,11 @@ def parse(argv=None):
 
         p.add_argument("--" + name, type=bounded, default=default, metavar="N")
     args = p.parse_args(argv)
+    if args.sfen_only != (args.directory is None):
+        p.error("supply an output directory or --sfen-only, exclusively")
+    if args.sfen is not None and (args.position or args.position_seed is not None):
+        p.error("--sfen cannot be combined with --position or --position-seed")
+    args.position = "sfen" if args.sfen is not None else args.position or "legacy"
     if args.azimuth is not None and not -360 <= args.azimuth <= 360:
         p.error("azimuth must be -360..360")
     if args.elevation is not None and not 3 <= args.elevation <= 90:
@@ -107,6 +125,16 @@ def resolve(args, seed):
     a = argparse.Namespace(**vars(args))
     r = random.Random(f"scene:{seed}")
     a.seed = seed
+    if a.mount is None:
+        a.mount = (
+            random.Random(f"mount:{seed}").choice(("table", "wall"))
+            if a.preset == "random"
+            else "table"
+        )
+    if a.position_seed is None:
+        a.position_seed = seed
+    if a.position == "suisho" and a.plies is None:
+        a.plies = random.Random(f"plies:{a.position_seed}").randint(20, 120)
     base = a.preset
     if a.preset == "random":
         base = r.choice(list(PRESETS))
@@ -146,14 +174,20 @@ def resolve(args, seed):
 
 def main(argv=None):
     args = parse(argv)
+    settings = (
+        resolve(args, seed) for seed in range(args.seed, args.seed + args.count)
+    )
+    pairs = boards(settings, args.position)
+    if args.sfen_only:
+        for _, board in pairs:
+            print(board.sfen())
+        return
     from .scene import render
     from .validate import check
 
     args.directory.mkdir(parents=True, exist_ok=True)
-    for seed in range(args.seed, args.seed + args.count):
-        a = resolve(args, seed)
-        board = position(random.Random(seed), a.sfen, a.plies)
-        base = a.directory / f"{seed:09d}"
+    for a, board in pairs:
+        base = a.directory / f"{a.seed:09d}"
         if any(base.with_suffix(s).exists() for s in (".jpg", ".json")):
             raise FileExistsError(base)
         with tempfile.TemporaryDirectory(dir=a.directory) as d:

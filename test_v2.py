@@ -158,3 +158,54 @@ class HandLayouts(unittest.TestCase):
             stack = render("stack", "--counts", "stack", "--piece", "wood")
             self.assertEqual([p["layer"] for p in stack], [0, 1, 2])
             self.assertTrue(all(p["count"] == 1 and "tag" not in p for p in stack))
+
+
+class PositionSampling(unittest.TestCase):
+    def test_mount_independent(self):
+        a = parse([".", "--preset", "random"])
+        self.assertEqual({resolve(a, i).mount for i in range(32)}, {"table", "wall"})
+        for mount in ("wall", "table"):
+            fixed = parse([".", "--preset", "random", "--mount", mount])
+            for i in range(10):
+                self.assertEqual(
+                    vars(resolve(fixed, i)), {**vars(resolve(a, i)), "mount": mount}
+                )
+        self.assertEqual(resolve(parse(["."]), 1).mount, "table")
+
+    def test_sfen_only(self):
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            main(["--sfen-only", "--plies", "0"])
+        initial = buf.getvalue().strip()
+        self.assertTrue(initial.endswith(" b - 1"))
+        buf = io.StringIO()
+        with (
+            patch(
+                "shogi_synth.v2.positions.suisho_batch", return_value=[initial]
+            ) as sample,
+            redirect_stdout(buf),
+        ):
+            main(
+                [
+                    "--sfen-only",
+                    "--position",
+                    "suisho",
+                    "--position-seed",
+                    "12",
+                    "--count",
+                    "3",
+                    "--plies",
+                    "0",
+                ]
+            )
+        sample.assert_called_once_with([(12, 0)])
+        self.assertEqual(buf.getvalue().splitlines(), [initial] * 3)
+
+    def test_random_plies(self):
+        a = parse([".", "--position", "suisho", "--position-seed", "25"])
+        self.assertEqual(resolve(a, 5).plies, resolve(a, 11).plies)
+        self.assertTrue(20 <= resolve(a, 11).plies <= 120)
