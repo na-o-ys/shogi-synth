@@ -110,11 +110,18 @@ def centers(a, n, w, h, rng):
         dx = float(spacing)
         dy = dx * 1.14
         if layout == "fan":
-            # Shogi-piece concentric fan: pivot on the far (+y) side so narrow piece tips converge inward
-            # and wide piece bases fan outward (pentagonal side edges nest neatly along a U-shaped arc!).
-            max_outer = max(3, min(6, int(max(3.0, (w - 0.2) / max(dx, 0.72))) + 1))
+            # Exact pentagonal-edge nesting fan:
+            # Piece footprint in raster.metal has side edges (+0.50,-0.50)->(+0.37,+0.32),
+            # so side-edge half-angle alpha = atan((0.13*b)/(0.82*l)) ~= 0.140 rad (8.0 deg),
+            # full angular step between flush-nested neighbors = 2*alpha ~= 0.280 rad (16.0 deg),
+            # and center-to-center chord at y=0 is w_mid ~= 0.84*b -> exact tangent radius R = dx / (2*sin(alpha))!
+            alpha = 0.140
+            d_ang = 2.0 * alpha  # exact parallel side-edge nesting!
+            # Effective piece width at mid-height is ~0.68..0.72 cells; scale radius smoothly with spacing
+            chord = max(0.66, dx * 0.86)
+            rad = chord / (2.0 * math.sin(alpha))
+            max_outer = max(3, min(6, int(max(3.0, (w - 0.15) / chord)) + 1))
             n_arcs = math.ceil(n / max_outer)
-            # Inner (far, near pivot) arc holds fewer pieces; outer (near, wide base) arc holds more
             arc_counts = []
             rem = n
             for k in range(n_arcs):
@@ -124,28 +131,20 @@ def centers(a, n, w, h, rng):
                     c = max(1, min(c, max_outer - 2, rem - max_outer))
                 arc_counts.append(c)
                 rem -= c
-            widest = max(arc_counts)
-            step_ang = rng.uniform(0.14, 0.24)
-            outer_half = min(0.62, step_ang * max(widest - 1, 1) * 0.5)
-            d_ang_outer = (2.0 * outer_half) / max(widest - 1, 1) if widest > 1 else step_ang
-            rad_outer = max(2.0, min(dx / max(0.16, 2.0 * math.sin(d_ang_outer * 0.5)), 5.4))
-            rad_inner = max(1.2, rad_outer - (n_arcs - 1) * dy)
             pts = []
+            row_step = max(0.96, dx * 1.18)
             for arc_i, m in enumerate(arc_counts):
-                rad = rad_inner + arc_i * dy
+                # Shift each row vertically so EVERY row uses the exact nesting radius & parallel side edges!
+                y_shift = -arc_i * row_step
                 if m == 1:
-                    pts.append((0.0, -rad, rng.uniform(-0.08, 0.08), dx))
+                    pts.append((0.0, -rad + y_shift, rng.uniform(-0.04, 0.04), dx))
                     continue
-                d_ang = 2.0 * math.asin(min(0.45, dx / (2.0 * rad)))
-                half_span = min(0.65, d_ang * (m - 1) * 0.5)
-                d_ang = (2.0 * half_span) / (m - 1)
+                half_span = d_ang * (m - 1) * 0.5
                 for j in range(m):
                     ang = -half_span + j * d_ang
                     x = rad * math.sin(ang)
-                    y = -rad * math.cos(ang)
-                    # Left pieces (ang < 0) tilt CW (tip toward center); right pieces (ang > 0) tilt CCW!
-                    pts.append((x, y, ang + rng.uniform(-0.04, 0.04), dx))
-            # Center & shift cluster naturally inside stand area
+                    y = -rad * math.cos(ang) + y_shift
+                    pts.append((x, y, ang + rng.uniform(-0.015, 0.015), dx))
             xs = [p[0] for p in pts]
             ys = [p[1] for p in pts]
             min_x, max_x = min(xs), max(xs)
