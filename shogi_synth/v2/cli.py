@@ -12,7 +12,7 @@ from pathlib import Path
 
 from ..piece_sets import FONTS
 from .appearance import ROLES, sample
-from .hands import AXES
+from .hands import AXES, EXTRA_HAND_LAYOUTS
 from .positions import boards
 
 PRESETS = {
@@ -119,7 +119,8 @@ def parse(argv=None):
     camera.add_argument("--elevation", type=float, help="Degrees (3..90)")
     camera.add_argument("--azimuth", type=float, help="Degrees (-360..360)")
     for key, choices in AXES.items():
-        hands.add_argument("--" + key.replace("_", "-"), choices=choices)
+        cli_choices = (*choices, *EXTRA_HAND_LAYOUTS) if key == "hand_layout" else choices
+        hands.add_argument("--" + key.replace("_", "-"), choices=cli_choices)
     for part in ("appearance", *ROLES):
         scene.add_argument(
             "--randomize-" + part,

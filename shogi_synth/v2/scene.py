@@ -311,7 +311,7 @@ def build(a, board, tmp=None, backend=None):
             rows = max(1, math.ceil(capacity / cols))
             if a.hand_layout == "line":
                 rows = 1
-            if a.hand_layout in ("fan", "messy"):
+            if a.hand_layout in ("fan", "messy", "tight"):
                 rows = max(2, rows)
             if a.hand_layout == "columns":
                 rows = max(1, math.ceil(capacity / a.columns))

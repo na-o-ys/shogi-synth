@@ -11,6 +11,7 @@ AXES = {
     "gote_orientation": ("rotated", "upright", "random"),
     "tag_orientation": ("piece", "upright"),
 }
+EXTRA_HAND_LAYOUTS = ("tight",)
 
 
 @dataclass(frozen=True)
@@ -104,6 +105,35 @@ def centers(a, n, w, h, rng):
                     if len(points) == n:
                         points.sort(key=lambda p: p[1] if vertical else -p[0])
                         return [(x, y, rng.uniform(-0.5, 0.5), d) for x, y in points]
+    if layout == "tight":
+        # Real-photo full-scale touching / fanned clusters on a stand or floor (never shrinks pieces!).
+        # Packs rows at 0.78..0.94 cell pitch horizontally (zero-gap touching) and 0.92..1.08 vertically.
+        dx_step = rng.uniform(0.78, 0.94)
+        dy_step = rng.uniform(0.92, 1.08)
+        max_cols = max(1, min(n, int(max(1.0, (w - 0.25) / dx_step)) + 1))
+        rows_n = math.ceil(n / max_cols)
+        cols_n = math.ceil(n / rows_n)
+        # Keep cluster inside stand area with a random natural anchor shift (like players nudging pieces aside)
+        span_x = (cols_n - 1) * dx_step
+        span_y = (rows_n - 1) * dy_step
+        slack_x = max(0.0, (w - 0.85 - span_x) * 0.5)
+        slack_y = max(0.0, (h - 0.95 - span_y) * 0.5)
+        ox = rng.uniform(-slack_x, slack_x)
+        oy = rng.uniform(-slack_y, slack_y)
+        fan_arc = rng.uniform(-0.18, 0.18) if rng.random() < 0.75 else 0.0
+        pts = []
+        for i in range(n):
+            r_i = i // cols_n
+            c_i = i % cols_n
+            row_len = min(cols_n, n - r_i * cols_n)
+            u = c_i - (row_len - 1) * 0.5
+            v = r_i - (rows_n - 1) * 0.5
+            # Slight fanned curve along each row + gentle tilt so pieces look organically pushed together
+            x = ox + u * dx_step
+            y = oy + v * dy_step + fan_arc * (u * u) * 0.22
+            ang = fan_arc * u * 0.65 + rng.uniform(-0.08, 0.08)
+            pts.append((x, y, ang, dx_step))
+        return pts
     if layout == "fan":
         long, short = (h, w) if vertical else (w, h)
         spread = min(0.61, 2.5 * short / long) if n > 1 else 0
@@ -161,11 +191,15 @@ def layout(a, hand, side, w, h):
                     yaw += math.pi
                 elif a.gote_orientation == "random":
                     yaw += facing.uniform(-math.pi, math.pi)
-            scale = min(1, step * (0.72 if a.hand_layout == "messy" else 0.84))
-            if a.hand_layout == "auto" and copies == 1:
-                scale = {"stands": 1, "floor": 1, "sides": d * 0.83, "bars": 0.91}[
-                    a.hands
-                ]
+            if a.hand_layout == "tight":
+                # Keep full physical piece scale (1.0) so dense touching pieces match real wooden stands!
+                scale = 1.0 if a.hands in ("stands", "floor") else min(1.0, step * 0.95)
+            else:
+                scale = min(1, step * (0.72 if a.hand_layout == "messy" else 0.84))
+                if a.hand_layout == "auto" and copies == 1:
+                    scale = {"stands": 1, "floor": 1, "sides": d * 0.83, "bars": 0.91}[
+                        a.hands
+                    ]
             slots.append(
                 Slot(
                     k,
