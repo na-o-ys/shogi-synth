@@ -110,33 +110,43 @@ def centers(a, n, w, h, rng):
         dx = float(spacing)
         dy = dx * 1.14
         if layout == "fan":
-            # Full-scale fanned cluster: pieces fan out radially by 22..54 deg (nested concentric arcs if many).
-            max_per_arc = max(3, min(6, int(max(3.0, (w - 0.2) / max(dx, 0.72))) + 1))
-            n_arcs = math.ceil(n / max_per_arc)
+            # Full-scale concentric fanned cluster: pivot at the near side, outer (far) arcs have larger radius
+            # and hold more pieces than inner (near) arcs, matching real fanned hand placement.
+            max_outer = max(3, min(6, int(max(3.0, (w - 0.2) / max(dx, 0.72))) + 1))
+            n_arcs = math.ceil(n / max_outer)
+            # Split counts so inner (near) arcs are narrower and outer (far) arcs are wider (e.g. 8 -> [3, 5])
+            arc_counts = []
+            rem = n
+            for k in range(n_arcs):
+                slots_left = n_arcs - k
+                # Inner arcs get slightly fewer pieces than outer arcs
+                c = rem // slots_left if k < n_arcs - 1 else rem
+                if n_arcs >= 2 and k == 0 and rem >= 5:
+                    c = max(1, min(c, max_outer - 2, rem - max_outer))
+                arc_counts.append(c)
+                rem -= c
+            # Choose base inner radius from the widest (outermost) arc so chord spacing ~= dx
+            widest = max(arc_counts)
+            step_ang = rng.uniform(0.16, 0.26)
+            outer_half = min(0.68, step_ang * max(widest - 1, 1) * 0.5)
+            d_ang_outer = (2.0 * outer_half) / max(widest - 1, 1) if widest > 1 else step_ang
+            rad_outer = max(1.8, min(dx / max(0.18, 2.0 * math.sin(d_ang_outer * 0.5)), 5.2))
+            rad_inner = max(1.1, rad_outer - (n_arcs - 1) * dy)
             pts = []
-            for arc_i in range(n_arcs):
-                lo = arc_i * max_per_arc
-                hi = min(n, lo + max_per_arc)
-                m = hi - lo
+            for arc_i, m in enumerate(arc_counts):
+                rad = rad_inner + arc_i * dy
                 if m == 1:
-                    ay = (arc_i - (n_arcs - 1) * 0.5) * dy
-                    pts.append((0.0, ay, rng.uniform(-0.10, 0.10), dx))
+                    pts.append((0.0, rad, rng.uniform(-0.08, 0.08), dx))
                     continue
-                # Total fan half-angle ~0.32..0.68 rad (~37..78 deg full sweep across the row!)
-                step_ang = rng.uniform(0.16, 0.28)
-                half_span = min(0.72, step_ang * (m - 1) * 0.5)
-                # Chord length between adjacent pieces ~= dx => radius ~= dx / (2 * sin(step_ang/2))
-                d_ang = (2.0 * half_span) / max(m - 1, 1)
-                rad = dx / max(0.18, 2.0 * math.sin(d_ang * 0.5))
-                rad = max(1.4, min(rad, 5.0))
-                base_y = (arc_i - (n_arcs - 1) * 0.5) * dy
-                y_mid = rad * (1.0 + math.cos(half_span)) * 0.5
+                d_ang = 2.0 * math.asin(min(0.45, dx / (2.0 * rad)))
+                half_span = min(0.72, d_ang * (m - 1) * 0.5)
+                d_ang = (2.0 * half_span) / (m - 1)
                 for j in range(m):
                     ang = -half_span + j * d_ang
                     x = rad * math.sin(ang)
-                    y = base_y + (rad * math.cos(ang) - y_mid)
+                    y = rad * math.cos(ang)
                     pts.append((x, y, -ang + rng.uniform(-0.04, 0.04), dx))
-            # Shift cluster naturally inside stand area without pushing out
+            # Center & shift cluster naturally inside stand area
             xs = [p[0] for p in pts]
             ys = [p[1] for p in pts]
             min_x, max_x = min(xs), max(xs)
