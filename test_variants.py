@@ -16,6 +16,26 @@ from shogi_synth.piece_sets import SETS, dimensions, key_for, load_set
 from shogi_synth.positions import hand_slots
 
 
+class FixedScene(unittest.TestCase):
+    def test_legacy_args_and_hand_rng(self):
+        from shogi_synth import generate
+
+        states = []
+        for hand in ("-", "2Ps"):
+            with TemporaryDirectory() as tmp:
+                generate.bpy.ops.wm.read_factory_settings(use_empty=True)
+                args = parse_args(["generate", tmp, "--stands", "ordered"])
+                args.fixed_scene = True
+                del args.stand_style  # Older callers supply only the layout.
+                board = shogi.Board(f"4k4/9/9/9/9/9/9/9/4K4 b {hand} 1")
+                rng = random.Random(42)
+                _, labels, style = generate.build(rng, board, Path(tmp), args, 42)
+                self.assertEqual(style["stand_style"], "block")
+                self.assertEqual(len(labels), 2 if hand == "-" else 5)
+                states.append((style, [tuple(obj.location) for obj, _ in labels[:2]]))
+        self.assertEqual(states[0], states[1])
+
+
 class PromotedPieces(unittest.TestCase):
     def test_piece_geometry_and_ttf_gold_faces(self):
         from shogi_synth import generate
@@ -180,3 +200,66 @@ class Variants(unittest.TestCase):
                     self.assertLessEqual(max(abs(x - cx), abs(y - cy)), size / 2 - 0.64)
                     for u, v, _ in pts[:i]:
                         self.assertGreater(math.hypot(x - u, y - v), 1.25)
+
+
+class DenseHands(unittest.TestCase):
+    def test_packing(self):
+        from itertools import product
+
+        from shogi_synth.positions import dense_hand_slots, rear_height
+
+        poly = [(-0.4, -0.45), (0.4, -0.45), (0.3, 0.3), (0, 0.45), (-0.3, 0.3)]
+        for pattern, n, side in product(("rows", "fan", "overlap"), range(39), (1, -1)):
+            with self.subTest(pattern=pattern, n=n, side=side):
+                cx, cy, size, points = dense_hand_slots(
+                    random.Random(n), [poly] * n, side, 9.7, pattern
+                )
+                self.assertEqual(len(points), n)
+                self.assertGreater(side * cx - size / 2, 9.7 / 2)
+                distances = []
+                for i, (x, y, angle, dz) in enumerate(points):
+                    for u, v in poly:
+                        dx = side * (u * math.cos(angle) - v * math.sin(angle))
+                        dy = side * (u * math.sin(angle) + v * math.cos(angle))
+                        self.assertLess(abs(x + dx - cx), size / 2)
+                        self.assertLess(abs(y + dy - cy), size / 2)
+                    if i:
+                        d = math.dist((x, y), points[i - 1][:2])
+                        distances.append(d)
+                        if dz:
+                            self.assertTrue(0.54 <= round(d, 6) <= 0.72)
+                            self.assertGreater(dz, rear_height(poly))
+                            self.assertEqual(points[i - 1][3], 0)
+                if n > 1:
+                    self.assertLess(min(distances), 1)
+                    self.assertEqual(any(p[3] for p in points), pattern == "overlap")
+
+    def test_render_stands(self):
+        from shogi_synth.validate import check
+
+        for seed, style, pattern in [
+            (0, "pedestal", "overlap"),
+            (1, "varied", "fan"),
+            (2, "legged", "rows"),
+        ]:
+            with self.subTest(style=style), TemporaryDirectory() as tmp:
+                hand = "2R2B4G4S4N4L18P" if seed == 1 else "RB2G2S2N2L9Prb2g2s2n2l9p"
+                subprocess.run(
+                    [
+                        "shogi-synth", "generate", tmp, "--full", "--seed", str(seed),
+                        "--stands", "dense", "--stand-style", style,
+                        "--sfen", f"4k4/9/9/9/9/9/9/9/4K4 b {hand} 1",
+                        "--samples", "1", "--size", "320x240", "--elevation", "14",
+                    ],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                )
+                path = Path(tmp) / f"{seed:09d}.json"
+                self.assertEqual(check(path, True), 40)
+                actual = json.loads(path.read_text())["style"]
+                self.assertEqual(actual["stand_layout"], "dense")
+                self.assertEqual(actual["dense_pattern"], pattern)
+                if style == "varied":
+                    self.assertIn(actual["stand_style"], ("block", "legged", "pedestal"))
+                else:
+                    self.assertEqual(actual["stand_style"], style)
