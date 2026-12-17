@@ -4,6 +4,8 @@ import math
 import random
 from dataclasses import dataclass
 
+from ..positions import WIDTHS
+
 KINDS = (7, 6, 5, 4, 3, 2, 1)
 AXES = {
     "hand_layout": ("auto", "line", "columns", "grid", "fan", "messy"),
@@ -44,7 +46,7 @@ def grid_shape(n, w, h):
     return cols, math.ceil(n / cols)
 
 
-def centers(a, n, w, h, rng):
+def centers(a, n, w, h, rng, kinds=None):
     """Yield x,y, angular offset and available pitch inside a centered rectangle."""
     vertical = a.hands == "sides"
     layout = a.hand_layout
@@ -110,17 +112,20 @@ def centers(a, n, w, h, rng):
         dx = float(spacing)
         dy = dx * 1.14
         if layout == "fan":
-            # Exact pentagonal-edge nesting fan:
-            # Piece footprint in raster.metal has side edges (+0.50,-0.50)->(+0.37,+0.32),
-            # so side-edge half-angle alpha = atan((0.13*b)/(0.82*l)) ~= 0.140 rad (8.0 deg),
-            # full angular step between flush-nested neighbors = 2*alpha ~= 0.280 rad (16.0 deg),
-            # and center-to-center chord at y=0 is w_mid ~= 0.84*b -> exact tangent radius R = dx / (2*sin(alpha))!
-            alpha = 0.140
-            d_ang = 2.0 * alpha  # exact parallel side-edge nesting!
-            # Effective piece width at mid-height is ~0.68..0.72 cells; scale radius smoothly with spacing
-            chord = max(0.66, dx * 0.86)
-            rad = chord / (2.0 * math.sin(alpha))
-            max_outer = max(3, min(6, int(max(3.0, (w - 0.15) / chord)) + 1))
+            # Exact per-piece-kind pentagonal-edge nesting fan:
+            # Each piece k has exact width b_k = WIDTHS[k]*scale and length l_k (matching scene.py & raster.metal),
+            # mid-height half-width hw_k = 0.4207*b_k, and side-edge angle alpha_k = atan((0.13*b_k)/(0.82*l_k)).
+            # Walking neighbor-to-neighbor by chord=(hw_i+hw_j)*gap_mult at midpoint angle makes ALL piece kinds
+            # (from wide Rook/Bishop down to narrow Pawn!) nest flush edge-to-edge with zero gap or overlap!
+            gap_mult = max(0.96, dx / 0.80)
+            p_scale = float(getattr(a, "scale", 0.96))
+            ks = list(kinds) if kinds is not None else [1] * n
+            bs = [WIDTHS[k] * p_scale for k in ks]
+            ls = [0.96 * p_scale + 0.55 * (b - 0.88 * p_scale) for b in bs]
+            hws = [0.4207 * b for b in bs]
+            alphas = [math.atan2(0.13 * b, 0.82 * l) for b, l in zip(bs, ls, strict=True)]
+            avg_w = (sum(hws) * 2.0 / max(1, n)) * gap_mult
+            max_outer = max(3, min(6, int(max(3.0, (w - 0.10) / max(avg_w, 0.55))) + 1))
             n_arcs = math.ceil(n / max_outer)
             arc_counts = []
             rem = n
@@ -132,19 +137,34 @@ def centers(a, n, w, h, rng):
                 arc_counts.append(c)
                 rem -= c
             pts = []
-            row_step = max(0.96, dx * 1.18)
+            row_step = max(0.92, (sum(ls) / max(1, n)) * 1.06)
+            cursor = 0
             for arc_i, m in enumerate(arc_counts):
-                # Shift each row vertically so EVERY row uses the exact nesting radius & parallel side edges!
+                row_idx = list(range(cursor, cursor + m))
+                cursor += m
                 y_shift = -arc_i * row_step
                 if m == 1:
-                    pts.append((0.0, -rad + y_shift, rng.uniform(-0.04, 0.04), dx))
+                    pts.append((0.0, y_shift, rng.uniform(-0.04, 0.04), dx))
                     continue
-                half_span = d_ang * (m - 1) * 0.5
-                for j in range(m):
-                    ang = -half_span + j * d_ang
-                    x = rad * math.sin(ang)
-                    y = -rad * math.cos(ang) + y_shift
-                    pts.append((x, y, ang + rng.uniform(-0.015, 0.015), dx))
+                # Cumulative tangent walk along exact per-pair side-edge angles
+                angles = [0.0]
+                for t in range(m - 1):
+                    i0, i1 = row_idx[t], row_idx[t + 1]
+                    angles.append(angles[-1] + (alphas[i0] + alphas[i1]))
+                mid_ang = 0.5 * (angles[0] + angles[-1])
+                angles = [ang - mid_ang for ang in angles]
+                xs_r, ys_r = [0.0], [0.0]
+                for t in range(m - 1):
+                    i0, i1 = row_idx[t], row_idx[t + 1]
+                    step_d = (hws[i0] + hws[i1]) * gap_mult
+                    # Exact midpoint tangent between piece i0 (oriented at angles[t]) and i1 (angles[t+1])
+                    a_mid = 0.5 * (angles[t] + angles[t + 1])
+                    xs_r.append(xs_r[-1] + step_d * math.cos(a_mid))
+                    ys_r.append(ys_r[-1] + step_d * math.sin(a_mid))
+                cx_r = 0.5 * (min(xs_r) + max(xs_r))
+                cy_r = 0.5 * (min(ys_r) + max(ys_r))
+                for t in range(m):
+                    pts.append((xs_r[t] - cx_r, ys_r[t] - cy_r + y_shift, angles[t] + rng.uniform(-0.012, 0.012), dx))
             xs = [p[0] for p in pts]
             ys = [p[1] for p in pts]
             min_x, max_x = min(xs), max(xs)
@@ -233,7 +253,11 @@ def layout(a, hand, side, w, h):
     sign = 1 - 2 * side
     slots = []
     for i, ((k, count), (x, y, angle, d)) in enumerate(
-        zip(items, centers(a, len(items), w, h, stream("layout")), strict=True)
+        zip(
+            items,
+            centers(a, len(items), w, h, stream("layout"), kinds=[k for k, _ in items]),
+            strict=True,
+        )
     ):
         if not count:
             continue
