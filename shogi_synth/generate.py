@@ -10,7 +10,7 @@ import numpy as np
 import shogi
 from bpy_extras.object_utils import world_to_camera_view
 from mathutils import Matrix, Vector
-from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from .optics import Lens
 from .piece_sets import SETS, TTF, dimensions, key_for, load_set
@@ -25,26 +25,7 @@ from .positions import (
     position,
     rear_height,
 )
-
-ASSETS = Path(__file__).resolve().parent / "assets"
-GRAINS = ["fine_grained_wood", "kitchen_wood", "lacquered_cherry_wood", "plywood"]
-TWO = [
-    "",
-    "歩兵",
-    "香車",
-    "桂馬",
-    "銀将",
-    "金将",
-    "角行",
-    "飛車",
-    "玉将",
-    "と",
-    "金",
-    "金",
-    "金",
-    "龍馬",
-    "龍王",
-]
+from .textures import ASSETS, GRAINS, TWO, grain, ink, tokin
 
 
 def material(path, rough=0.47):
@@ -96,58 +77,6 @@ def box(name, x, y, z, w, h, d, mat, bevel=0.035, **kwargs):
     obj = prism(name, poly, [d] * 4, mat, bevel, **kwargs)
     obj.location = (x, y, z)
     return obj
-
-
-def grain(rng, source, color, size):
-    gray = Image.open(ASSETS / (source + ".jpg")).convert("L")
-    if rng.random() < 0.5:
-        gray = gray.transpose(Image.Transpose.ROTATE_90)
-    gray = ImageOps.autocontrast(gray, cutoff=1).resize((size, size))
-    contrast = rng.uniform(0.09, 0.24)
-    lut = [min(255, round(c + (i - 128) * contrast)) for c in color for i in range(256)]
-    return gray.point(lut, "RGB")
-
-
-def tokin(im, color, bold):
-    # A continuous brush path with a thin return stroke and a broad final sweep.
-    mask = Image.new("L", (768, 768))
-    draw = ImageDraw.Draw(mask)
-    start = (80, 48, 3)
-    for c1, c2, end in [
-        ((120, 47, 18), (141, 94, 10), (119, 122, 6)),
-        ((101, 150, 5), (83, 116, 4), (154, 91, 11)),
-        ((218, 65, 17), (166, 113, 6), (117, 143, 8)),
-        ((41, 189, 13), (97, 222, 22), (197, 190, 5)),
-    ]:
-        for t in np.linspace(0, 1, 160):
-            v = 1 - t
-            x, y, r = [
-                v**3 * a + 3 * v * v * t * b + 3 * v * t * t * c + t**3 * d
-                for a, b, c, d in zip(start, c1, c2, end)
-            ]
-            r += bold * 0.35
-            draw.ellipse(
-                tuple(round(3 * i) for i in (x - r, y - r, x + r, y + r)), fill=255
-            )
-        start = end
-    im.paste(color, (0, 0, 256, 256), mask.resize(im.size, Image.Resampling.LANCZOS))
-
-
-def ink(im, font, chars, color, bold):
-    for i, ch in enumerate(chars):
-        mask = Image.new("L", (420, 420))
-        ImageDraw.Draw(mask).text(
-            (210, 210), ch, 255, font=font, anchor="mm", stroke_width=bold
-        )
-        mask = mask.crop(mask.getbbox())
-        if len(chars) == 1:
-            rect = (46, 55, 210, 224)
-        elif i == 0:
-            rect = (61, 39, 195, 137)
-        else:
-            rect = (48, 143, 208, 237)
-        x, y, r, b = rect
-        im.paste(color, rect, mask.resize((r - x, b - y), Image.Resampling.LANCZOS))
 
 
 def teacup(rng, x, y):
@@ -245,7 +174,8 @@ def make_stands(slots, style, thick, plain, tmp, seed):
 
 def build(rng, board, tmp, args, seed):
     stands = args.stands
-    if stands is None and args.stand_style != "block":
+    stand_style = getattr(args, "stand_style", "block")
+    if stands is None and stand_style != "block":
         stands = "present"
     folded = args.board == "folding" or (args.board is None and rng.random() < 0.28)
     floor = rng.choice(sorted(ASSETS.glob("*.jpg")))
@@ -336,18 +266,22 @@ def build(rng, board, tmp, args, seed):
     messy = stand and (
         stands == "messy" or (stands in (None, "present") and rng.random() < 0.52)
     )
+    # In a fixed scene, changing occupancy must not advance the RNG used for
+    # materials, camera and lighting. Keep the legacy stream for dataset renders.
+    fixed = getattr(args, "fixed_scene", False)
     placements = []
     for sq in shogi.SQUARES:
         p = board.piece_at(sq)
         if p:
+            jitter = random.Random(f"square:{seed}:{sq}") if fixed else rng
             placements.append(
                 (
                     p,
                     shogi.SQUARE_NAMES[sq],
-                    (sq % 9 - 4) * DX + rng.uniform(-0.03, 0.03),
-                    (4 - sq // 9) * DY + rng.uniform(-0.042, 0.042),
+                    (sq % 9 - 4) * DX + jitter.uniform(-0.03, 0.03),
+                    (4 - sq // 9) * DY + jitter.uniform(-0.042, 0.042),
                     thick,
-                    rng.gauss(0, 0.039),
+                    jitter.gauss(0, 0.039),
                 )
             )
     hands = [sorted(hand.elements()) for hand in board.pieces_in_hand]
@@ -360,8 +294,9 @@ def build(rng, board, tmp, args, seed):
     else:
         layout = ("messy" if messy else "ordered") if stand else None
         # Legacy layouts draw their positions before the font and scale.
-        for side, pieces in zip((1, -1), hands):
-            slots.append(hand_slots(rng, len(pieces), stand, side, w, messy))
+        for player, pieces in enumerate(hands):
+            hand_rng = random.Random(f"hand:{seed}:{player}") if fixed else rng
+            slots.append(hand_slots(hand_rng, len(pieces), stand, 1 - 2 * player, w, messy))
     name = rng.choice(args.fonts)
     if name in TTF:
         # Keep the scene RNG unchanged and use one matching set for all three faces.
@@ -426,7 +361,7 @@ def build(rng, board, tmp, args, seed):
 
     style, height = None, 0
     if stand:
-        style, height = make_stands(slots, args.stand_style, thick, plain, tmp, seed)
+        style, height = make_stands(slots, stand_style, thick, plain, tmp, seed)
     for player, (_, _, _, points) in enumerate(slots):
         pieces = hands[player]
         for kind, point in zip(pieces, points):

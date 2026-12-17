@@ -16,6 +16,26 @@ from shogi_synth.piece_sets import SETS, dimensions, key_for, load_set
 from shogi_synth.positions import hand_slots
 
 
+class FixedScene(unittest.TestCase):
+    def test_legacy_args_and_hand_rng(self):
+        from shogi_synth import generate
+
+        states = []
+        for hand in ("-", "2Ps"):
+            with TemporaryDirectory() as tmp:
+                generate.bpy.ops.wm.read_factory_settings(use_empty=True)
+                args = parse_args(["generate", tmp, "--stands", "ordered"])
+                args.fixed_scene = True
+                del args.stand_style  # Older callers supply only the layout.
+                board = shogi.Board(f"4k4/9/9/9/9/9/9/9/4K4 b {hand} 1")
+                rng = random.Random(42)
+                _, labels, style = generate.build(rng, board, Path(tmp), args, 42)
+                self.assertEqual(style["stand_style"], "block")
+                self.assertEqual(len(labels), 2 if hand == "-" else 5)
+                states.append((style, [tuple(obj.location) for obj, _ in labels[:2]]))
+        self.assertEqual(states[0], states[1])
+
+
 class PromotedPieces(unittest.TestCase):
     def test_piece_geometry_and_ttf_gold_faces(self):
         from shogi_synth import generate
