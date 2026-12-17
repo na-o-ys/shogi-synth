@@ -12,7 +12,7 @@ from pathlib import Path
 
 from ..piece_sets import FONTS
 from .appearance import ROLES, sample
-from .hands import AXES, EXTRA_HAND_LAYOUTS
+from .hands import AXES
 from .positions import boards
 
 PRESETS = {
@@ -119,8 +119,7 @@ def parse(argv=None):
     camera.add_argument("--elevation", type=float, help="Degrees (3..90)")
     camera.add_argument("--azimuth", type=float, help="Degrees (-360..360)")
     for key, choices in AXES.items():
-        cli_choices = (*choices, *EXTRA_HAND_LAYOUTS) if key == "hand_layout" else choices
-        hands.add_argument("--" + key.replace("_", "-"), choices=cli_choices)
+        hands.add_argument("--" + key.replace("_", "-"), choices=choices)
     for part in ("appearance", *ROLES):
         scene.add_argument(
             "--randomize-" + part,
@@ -201,6 +200,7 @@ def parse(argv=None):
         (scene, "rotation", None, 0.0, 45, "Rotation std. dev. (degrees)"),
         (hands, "hand-jitter", 0.0, 0.0, 0.35, "Jitter relative to spacing"),
         (hands, "hand-rotation", 0.0, 0.0, 180, "Rotation std. dev. (degrees)"),
+        (hands, "hand-spacing", None, 0.70, 1.50, "Piece spacing in squares (keeps full scale)"),
         (hands, "tag-size", 0.39, 0.22, 0.58, "Relative tag size"),
         (camera, "lens", None, 20.0, 150, "36 mm equivalent focal length (mm)"),
         (camera, "padding", 0.045, 0.005, 0.35, "Frame padding fraction"),

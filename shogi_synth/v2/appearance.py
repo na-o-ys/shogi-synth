@@ -43,13 +43,17 @@ def sample(seed, role, promoted_color="red"):
         "board": ("wood", "paper", "vinyl", "noise", "fabric", "stone"),
         "pieces": ("wood", "wood", "plastic", "plastic", "noise"),
         "stand": ("wood", "wood", "vinyl", "stone"),
-        "background": ("wood", "fabric", "stone", "noise"),
+        "background": ("wood", "fabric", "stone", "noise", "geometric"),
     }
     kind = rng.choice(choices[role])
     palette = WOOD if kind == "wood" else PAINT
     base = ImageColor.getrgb(rng.choice(palette))
     rgb = tuple(max(0, min(255, c + rng.randint(-7, 7))) for c in base)
-    strength = rng.randint(9, 27) if kind in ("wood", "stone") else rng.randint(3, 14)
+    strength = (
+        rng.randint(14, 34)
+        if kind == "geometric"
+        else (rng.randint(9, 27) if kind in ("wood", "stone") else rng.randint(3, 14))
+    )
     gloss = (
         rng.uniform(0.7, 1.0)
         if kind in ("plastic", "vinyl")
@@ -112,6 +116,56 @@ def _grain(kind, variant):
         return ImageOps.autocontrast(
             Image.blend(noise(90), noise(size), 0.72), cutoff=1
         )
+    if kind == "geometric":
+        # 8 procedural geometric tabletop/cloth/tile/tatami-border patterns (LRU-cached, 0 ms/frame)
+        yy, xx = np.mgrid[0:size, 0:size].astype(np.float32)
+        mode = int(variant) % 8
+        if mode == 0:
+            # Checkerboard / ichimatsu cloth
+            cell = 48.0
+            pat = (((np.floor(xx / cell) + np.floor(yy / cell)) % 2) * 210.0 + 22.0)
+        elif mode == 1:
+            # Square tiles with grout lines
+            cell = 64.0
+            grout = ((xx % cell) < 4.0) | ((yy % cell) < 4.0)
+            pat = np.where(grout, 30.0, 215.0)
+        elif mode == 2:
+            # Fine stripes
+            period = 32.0
+            pat = np.where((xx % period) < (period * 0.45), 220.0, 45.0)
+        elif mode == 3:
+            # Diamond / tatami-border lattice
+            u = (xx + yy) / 48.0
+            v = (xx - yy) / 48.0
+            edge = (np.abs(u - np.round(u)) < 0.08) | (np.abs(v - np.round(v)) < 0.08)
+            fill = ((np.floor(u) + np.floor(v)) % 2) * 100.0 + 95.0
+            pat = np.where(edge, 25.0, fill)
+        elif mode == 4:
+            # Polka dots tablecloth
+            cell = 48.0
+            dx = (xx % cell) - cell * 0.5
+            dy = (yy % cell) - cell * 0.5
+            pat = np.where((dx * dx + dy * dy) < (cell * 0.24) ** 2, 35.0, 225.0)
+        elif mode == 5:
+            # Tartan / gingham plaid
+            c = 64.0
+            sx = ((xx % c) < 22.0).astype(np.float32) + ((xx % c) < 6.0).astype(np.float32) * 0.5
+            sy = ((yy % c) < 22.0).astype(np.float32) + ((yy % c) < 6.0).astype(np.float32) * 0.5
+            pat = 230.0 - (sx + sy) * 65.0
+        elif mode == 6:
+            # Herringbone weave
+            c = 32.0
+            band = (np.floor(xx / c) % 2) * 2.0 - 1.0
+            phase = ((yy + band * (xx % c)) % c) / c
+            pat = np.where(phase < 0.5, 215.0, 65.0)
+        else:
+            # 45-deg cross-hatch grid
+            u = (xx + yy) % 44.0
+            v = (xx - yy) % 44.0
+            pat = np.where((u < 5.0) | (v < 5.0), 30.0, 220.0)
+        # Mild micro-grain so surfaces look tactile rather than synthetic flat vectors
+        pat = np.clip(pat + rng.normal(0.0, 7.0, (size, size)), 0.0, 255.0).astype(np.uint8)
+        return Image.fromarray(pat, mode="L")
     return noise(size)
 
 

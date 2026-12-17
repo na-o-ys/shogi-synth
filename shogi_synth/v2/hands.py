@@ -11,7 +11,6 @@ AXES = {
     "gote_orientation": ("rotated", "upright", "random"),
     "tag_orientation": ("piece", "upright"),
 }
-EXTRA_HAND_LAYOUTS = ("tight",)
 
 
 @dataclass(frozen=True)
@@ -105,35 +104,93 @@ def centers(a, n, w, h, rng):
                     if len(points) == n:
                         points.sort(key=lambda p: p[1] if vertical else -p[0])
                         return [(x, y, rng.uniform(-0.5, 0.5), d) for x, y in points]
-    if layout == "tight":
-        # Real-photo full-scale touching / fanned clusters on a stand or floor (never shrinks pieces!).
-        # Packs rows at 0.78..0.94 cell pitch horizontally (zero-gap touching) and 0.92..1.08 vertically.
-        dx_step = rng.uniform(0.78, 0.94)
-        dy_step = rng.uniform(0.92, 1.08)
-        max_cols = max(1, min(n, int(max(1.0, (w - 0.25) / dx_step)) + 1))
-        rows_n = math.ceil(n / max_cols)
-        cols_n = math.ceil(n / rows_n)
-        # Keep cluster inside stand area with a random natural anchor shift (like players nudging pieces aside)
-        span_x = (cols_n - 1) * dx_step
-        span_y = (rows_n - 1) * dy_step
+    spacing = getattr(a, "hand_spacing", None)
+    if spacing is not None:
+        # Orthogonal density mode: preserve full physical piece scale and pack at explicit cell spacing.
+        dx = float(spacing)
+        dy = dx * 1.14
+        if layout == "fan":
+            # Full-scale fanned cluster: pieces fan out radially by 22..54 deg (nested concentric arcs if many).
+            max_per_arc = max(3, min(6, int(max(3.0, (w - 0.2) / max(dx, 0.72))) + 1))
+            n_arcs = math.ceil(n / max_per_arc)
+            pts = []
+            for arc_i in range(n_arcs):
+                lo = arc_i * max_per_arc
+                hi = min(n, lo + max_per_arc)
+                m = hi - lo
+                if m == 1:
+                    ay = (arc_i - (n_arcs - 1) * 0.5) * dy
+                    pts.append((0.0, ay, rng.uniform(-0.10, 0.10), dx))
+                    continue
+                # Total fan half-angle ~0.32..0.68 rad (~37..78 deg full sweep across the row!)
+                step_ang = rng.uniform(0.16, 0.28)
+                half_span = min(0.72, step_ang * (m - 1) * 0.5)
+                # Chord length between adjacent pieces ~= dx => radius ~= dx / (2 * sin(step_ang/2))
+                d_ang = (2.0 * half_span) / max(m - 1, 1)
+                rad = dx / max(0.18, 2.0 * math.sin(d_ang * 0.5))
+                rad = max(1.4, min(rad, 5.0))
+                base_y = (arc_i - (n_arcs - 1) * 0.5) * dy
+                y_mid = rad * (1.0 + math.cos(half_span)) * 0.5
+                for j in range(m):
+                    ang = -half_span + j * d_ang
+                    x = rad * math.sin(ang)
+                    y = base_y + (rad * math.cos(ang) - y_mid)
+                    pts.append((x, y, -ang + rng.uniform(-0.04, 0.04), dx))
+            # Shift cluster naturally inside stand area without pushing out
+            xs = [p[0] for p in pts]
+            ys = [p[1] for p in pts]
+            min_x, max_x = min(xs), max(xs)
+            min_y, max_y = min(ys), max(ys)
+            lo_ox = -w * 0.5 + 0.42 - min_x
+            hi_ox = w * 0.5 - 0.42 - max_x
+            lo_oy = -h * 0.5 + 0.48 - min_y
+            hi_oy = h * 0.5 - 0.48 - max_y
+            ox = rng.uniform(lo_ox, hi_ox) if lo_ox <= hi_ox else -0.5 * (min_x + max_x)
+            oy = rng.uniform(lo_oy, hi_oy) if lo_oy <= hi_oy else -0.5 * (min_y + max_y)
+            return [(x + ox, y + oy, ang, d) for x, y, ang, d in pts]
+        if layout == "messy":
+            # Full-scale dense messy cluster: keep pieces touching/close at spacing `dx`
+            for factor in (1.0, 0.92, 0.84, 0.76):
+                d = dx * factor
+                points = []
+                # Pack within a tight sub-box sized to the cluster so pieces actually crowd together
+                box_w = min(w - 0.8, max(d * 1.4, math.sqrt(n) * d * 1.45))
+                box_h = min(h - 0.9, max(d * 1.4, math.sqrt(n) * d * 1.45))
+                ox = rng.uniform(-0.5, 0.5) * max(0.0, (w - 0.85) - box_w)
+                oy = rng.uniform(-0.5, 0.5) * max(0.0, (h - 0.95) - box_h)
+                for _ in range(120 * n):
+                    x = ox + rng.uniform(-0.5, 0.5) * box_w
+                    y = oy + rng.uniform(-0.5, 0.5) * box_h
+                    if all(math.hypot(x - u, y - v) >= d for u, v in points):
+                        points.append((x, y))
+                        if len(points) == n:
+                            points.sort(key=lambda p: p[1] if vertical else -p[0])
+                            return [(x, y, rng.uniform(-0.45, 0.45), dx) for x, y in points]
+        # Grid / auto / line / columns with explicit cell spacing
+        if layout == "line":
+            cols_n = 1 if vertical else n
+        elif layout == "columns":
+            cols_n = a.columns
+        else:
+            max_cols = max(1, min(n, int(max(1.0, (w - 0.25) / dx)) + 1))
+            rows_n = math.ceil(n / max_cols)
+            cols_n = math.ceil(n / rows_n)
+        rows_n = math.ceil(n / cols_n)
+        span_x = (cols_n - 1) * dx
+        span_y = (rows_n - 1) * dy
         slack_x = max(0.0, (w - 0.85 - span_x) * 0.5)
         slack_y = max(0.0, (h - 0.95 - span_y) * 0.5)
         ox = rng.uniform(-slack_x, slack_x)
         oy = rng.uniform(-slack_y, slack_y)
-        fan_arc = rng.uniform(-0.18, 0.18) if rng.random() < 0.75 else 0.0
-        pts = []
-        for i in range(n):
-            r_i = i // cols_n
-            c_i = i % cols_n
-            row_len = min(cols_n, n - r_i * cols_n)
-            u = c_i - (row_len - 1) * 0.5
-            v = r_i - (rows_n - 1) * 0.5
-            # Slight fanned curve along each row + gentle tilt so pieces look organically pushed together
-            x = ox + u * dx_step
-            y = oy + v * dy_step + fan_arc * (u * u) * 0.22
-            ang = fan_arc * u * 0.65 + rng.uniform(-0.08, 0.08)
-            pts.append((x, y, ang, dx_step))
-        return pts
+        return [
+            (
+                ox + ((i % cols_n) - (min(cols_n, n - (i // cols_n) * cols_n) - 1) * 0.5) * dx,
+                oy + ((i // cols_n) - (rows_n - 1) * 0.5) * dy,
+                rng.uniform(-0.08, 0.08),
+                dx,
+            )
+            for i in range(n)
+        ]
     if layout == "fan":
         long, short = (h, w) if vertical else (w, h)
         spread = min(0.61, 2.5 * short / long) if n > 1 else 0
@@ -191,8 +248,8 @@ def layout(a, hand, side, w, h):
                     yaw += math.pi
                 elif a.gote_orientation == "random":
                     yaw += facing.uniform(-math.pi, math.pi)
-            if a.hand_layout == "tight":
-                # Keep full physical piece scale (1.0) so dense touching pieces match real wooden stands!
+            if getattr(a, "hand_spacing", None) is not None:
+                # Preserve full physical piece scale when explicit spacing is requested
                 scale = 1.0 if a.hands in ("stands", "floor") else min(1.0, step * 0.95)
             else:
                 scale = min(1, step * (0.72 if a.hand_layout == "messy" else 0.84))
