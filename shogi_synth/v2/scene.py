@@ -541,7 +541,8 @@ def camera(scene, a):
     scene.collection.objects.link(cam)
     scene.camera = cam
     cam.data.type = "ORTHO" if a.projection == "ortho" else "PERSP"
-    cam.data.lens = a.lens
+    if a.lens is not None:
+        cam.data.lens = a.lens
     cam.rotation_euler = (math.radians(90 - a.elevation), 0, math.radians(a.azimuth))
     bpy.context.view_layer.update()
     direction = cam.rotation_euler.to_matrix() @ Vector((0, 0, 1))

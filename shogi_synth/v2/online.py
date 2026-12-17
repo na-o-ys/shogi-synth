@@ -32,12 +32,11 @@ def build_cli_argv(
         if name == "props-count" and isinstance(value, (tuple, list)):
             value = "..".join(map(str, value))
         if (
-            name in ("coordinates", "dof") or name.startswith("randomize-")
+            name in ("coordinates", "dof", "double", "tag-one")
+            or name.startswith("randomize-")
         ) and isinstance(value, bool):
             argv.append(f"--{name}" if value else f"--no-{name}")
         elif name in (
-            "double",
-            "tag-one",
             "passes",
             "dry-run",
             "sfen-only",

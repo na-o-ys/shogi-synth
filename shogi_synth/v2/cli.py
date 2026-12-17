@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import multiprocessing
 import random
 import re
@@ -32,6 +33,13 @@ PRESETS = {
 }
 RANDOM_BOARDS = ("wood", "sheet", "screen")
 RANDOM_HANDS = ("stands", "sides", "bars")
+STYLE_CHOICES = {
+    "tag": ("red", "black", "times"),
+    "tag_corner": ("top", "bottom"),
+    "promoted_color": ("red", "black"),
+    "bar_material": ("ui", "wood"),
+    "theme": ("amber", "mint", "ice"),
+}
 OPTIONS = {
     "board": (*RANDOM_BOARDS, "paper"),
     "piece": ("wood", "thin", "magnet", "icon"),
@@ -53,7 +61,7 @@ def _props_count(value):
     return values[0], values[-1]
 
 
-def parse(argv=None):
+def build_parser():
     p = argparse.ArgumentParser(
         description=__doc__,
         usage="%(prog)s (DIRECTORY | --sfen-only | --dry-run) [options]",
@@ -102,9 +110,9 @@ def parse(argv=None):
     )
     scene.add_argument(
         "--preset",
-        choices=("random", *PRESETS),
+        choices=("random", "full", *PRESETS),
         default="random",
-        help="Random cross-combinations per seed (default), or a fixed starting scene",
+        help="random (default), full (all available scene axes), or a fixed scene",
     )
     hands = p.add_argument_group("Hands and count tags")
     camera = p.add_argument_group("Camera")
@@ -130,13 +138,20 @@ def parse(argv=None):
     scene.add_argument("--font-file", type=Path)
     scene.add_argument(
         "--double",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=False,
         help="Two-character lettering for scalable fonts",
     )
-    hands.add_argument("--tag", choices=("red", "black", "times"), default="red")
-    hands.add_argument("--tag-corner", choices=("top", "bottom"), default="top")
-    hands.add_argument("--tag-one", action="store_true")
-    scene.add_argument("--promoted-color", choices=("red", "black"), default="red")
+    hands.add_argument("--tag", choices=STYLE_CHOICES["tag"], default="red")
+    hands.add_argument(
+        "--tag-corner", choices=STYLE_CHOICES["tag_corner"], default="top"
+    )
+    hands.add_argument(
+        "--tag-one", action=argparse.BooleanOptionalAction, default=False
+    )
+    scene.add_argument(
+        "--promoted-color", choices=STYLE_CHOICES["promoted_color"], default="red"
+    )
     scene.add_argument("--mount", choices=("table", "wall"))
     scene.add_argument(
         "--props-dir",
@@ -149,8 +164,10 @@ def parse(argv=None):
         default=(5, 12),
         help="Tabletop props with --props-dir (default 5..12, 0 disables)",
     )
-    hands.add_argument("--bar-material", choices=("ui", "wood"), default="ui")
-    scene.add_argument("--theme", choices=("amber", "mint", "ice"), default="amber")
+    hands.add_argument(
+        "--bar-material", choices=STYLE_CHOICES["bar_material"], default="ui"
+    )
+    scene.add_argument("--theme", choices=STYLE_CHOICES["theme"], default="amber")
     scene.add_argument(
         "--coordinates", action=argparse.BooleanOptionalAction, default=None
     )
@@ -200,7 +217,14 @@ def parse(argv=None):
         (scene, "rotation", None, 0.0, 45, "Rotation std. dev. (degrees)"),
         (hands, "hand-jitter", 0.0, 0.0, 0.35, "Jitter relative to spacing"),
         (hands, "hand-rotation", 0.0, 0.0, 180, "Rotation std. dev. (degrees)"),
-        (hands, "hand-spacing", None, 0.70, 1.50, "Piece spacing in squares (keeps full scale)"),
+        (
+            hands,
+            "hand-spacing",
+            None,
+            0.70,
+            1.50,
+            "Piece spacing in squares (keeps full scale)",
+        ),
         (hands, "tag-size", 0.39, 0.22, 0.58, "Relative tag size"),
         (camera, "lens", None, 20.0, 150, "36 mm equivalent focal length (mm)"),
         (camera, "padding", 0.045, 0.005, 0.35, "Frame padding fraction"),
@@ -224,7 +248,41 @@ def parse(argv=None):
             metavar="N",
             help=f"{label} ({detail})",
         )
+    return p
+
+
+def parse(argv=None):
+    p = build_parser()
+    # Preserve explicit values even when they equal a legacy default.
+    fixed = (
+        *STYLE_CHOICES,
+        "double",
+        "tag_one",
+        "columns",
+        "margin",
+        "scale",
+        "hand_jitter",
+        "hand_rotation",
+        "tag_size",
+        "padding",
+    )
+    defaults = {key: p.get_default(key) for key in fixed}
+    p.set_defaults(**dict.fromkeys(fixed))
     args = p.parse_args(argv)
+    full = args.preset == "full"
+    if not full:
+        for key, value in defaults.items():
+            if getattr(args, key) is None:
+                setattr(args, key, value)
+    elif args.font_file and args.font:
+        p.error("choose --font or --font-file")
+    if (
+        full
+        and args.thickness is not None
+        and args.slope is not None
+        and args.thickness <= _drop(args.scale or 0.5, args.slope)
+    ):
+        p.error("slope too steep for thickness and scale")
     if args.props_dir and args.renderer != "metal":
         p.error("--props-dir requires --renderer metal")
     if args.focus_square is not None and not re.fullmatch(
@@ -256,9 +314,9 @@ def parse(argv=None):
         p.error("lens and optics require --projection perspective")
     # Do not silently discard a requested focal length on random orthographic frames.
     if (
-        args.preset == "random"
+        args.preset in ("random", "full")
         and args.projection is None
-        and (optics or args.lens is not None)
+        and (optics or args.lens is not None or (full and args.dof))
     ):
         args.projection = "perspective"
     if (
@@ -266,16 +324,17 @@ def parse(argv=None):
         and not 20 <= 36 * args.focal_mm / (args.sensor_mm or 7.2) <= 150
     ):
         p.error("physical lens and sensor must give --lens in 20..150 mm")
-    if args.lens is None:
+    if args.lens is None and not full:
         args.lens = 55.0
     if not 1 <= args.jobs <= 64:
         p.error("--jobs must be 1..64")
     if args.hands == "floor" and args.mount == "wall":
         p.error("--hands floor requires --mount table")
-    if args.board != "paper" and any(
-        x is not None for x in (args.paper_fold, args.paper_wave, args.paper_curl)
-    ):
-        p.error("paper controls require --board paper")
+    if any(x is not None for x in (args.paper_fold, args.paper_wave, args.paper_curl)):
+        if full and args.board is None:
+            args.board = "paper"
+        if args.board != "paper":
+            p.error("paper controls require --board paper")
     if args.renderer != "metal" and (
         args.board == "paper"
         or args.randomize_appearance
@@ -304,10 +363,101 @@ def parse(argv=None):
     return args
 
 
+def _drop(scale, slope):
+    # Upper bound on the height lost from rear to tip, including hand pieces.
+    return 1.06 * scale * math.tan(math.radians(slope))
+
+
+def _full(a):
+    import shogi
+
+    from .art import resolve_font_path
+
+    def stream(key):
+        return random.Random(f"full:{key}:{a.seed}")
+
+    def choose(key, choices=(False, True)):
+        if getattr(a, key) is None:
+            setattr(a, key, stream(key).choice(choices))
+
+    def vary(key, low, high):
+        if getattr(a, key) is None:
+            setattr(a, key, stream(key).uniform(low, high))
+
+    metal = a.renderer == "metal"
+    choose("board", [b for b in OPTIONS["board"] if metal or b != "paper"])
+    choose("hands", [h for h in OPTIONS["hands"] if a.mount != "wall" or h != "floor"])
+    choose("mount", ("table",) if a.hands == "floor" else ("table", "wall"))
+    for key in ("piece", "counts", "projection"):
+        choose(key, OPTIONS[key])
+    for key, choices in (AXES | STYLE_CHOICES).items():
+        choose(key, choices)
+    if a.font is None and not a.font_file:
+        fonts = []
+        for name in OPTIONS["font"]:
+            try:
+                resolve_font_path(name)
+            except ValueError:
+                continue
+            fonts.append(name)
+        choose("font", fonts)
+    for key in ("double", "coordinates", "tag_one"):
+        choose(key)
+    choose("columns", range(1, 5))
+    vary("elevation", 14, 90)
+    vary("azimuth", -180, 180)
+    vary("margin", 0.05, 0.8)
+    vary("padding", 0.025, 0.13)
+    vary("tag_size", 0.25, 0.55)
+    vary("jitter", 0, 0.12)
+    vary("rotation", 0, 10)
+    vary("hand_jitter", 0, 0.25)
+    vary("hand_rotation", 0, 45)
+    vary("hand_spacing", 0.75, 1.35)
+
+    # Condition the remaining dimensions on any user-pinned dimensions.
+    limit = 1.04
+    if a.thickness is not None and a.slope:
+        limit = min(limit, 0.5 + 0.99 * (a.thickness / _drop(1, a.slope) - 0.5))
+    vary("scale", 0.75 if limit > 0.75 else 0.5, limit)
+    low, high = {
+        "wood": (0.18, 0.36),
+        "thin": (0.005, 0.04),
+        "magnet": (0.04, 0.12),
+        "icon": (0.003, 0.02),
+    }[a.piece]
+    low = max(low, _drop(a.scale, a.slope or 0) + 0.001)
+    vary("thickness", low, max(low + 0.01, high))
+    max_slope = math.degrees(math.atan(a.thickness / (1.06 * a.scale)))
+    vary("slope", 0, min(15, 0.9 * max_slope))
+
+    if a.board == "paper":
+        vary("paper_wave", 0, 1.6)
+        vary("paper_curl", 0, 1.6)
+    if metal:
+        if a.randomize_appearance is None:
+            for role in ROLES:
+                choose("randomize_" + role)
+        choose("randomize_photo")
+    if a.projection == "perspective":
+        if a.focal_mm is None:
+            if a.randomize_photo is False and metal:
+                a.lens = a.lens or 55.0
+            else:
+                vary("lens", 28, 110)
+        if metal and a.randomize_photo:
+            choose("dof")
+            vary("board_width_mm", 200, 500)
+            if a.focus_mm is None:
+                choose("focus_square", shogi.SQUARE_NAMES)
+
+
 def resolve(args, seed):
     a = argparse.Namespace(**vars(args))
     r = random.Random(f"scene:{seed}")
     a.seed = seed
+    if a.preset == "full":
+        _full(a)
     if a.renderer == "metal":
         if a.randomize_photo is None:
             a.randomize_photo = a.preset == "random"
@@ -355,9 +505,10 @@ def resolve(args, seed):
         for key, value in settings.items():
             if getattr(a, key) is None:
                 setattr(a, key, value)
-    for key, value in zip(OPTIONS, PRESETS[base], strict=True):
-        if getattr(a, key) is None:
-            setattr(a, key, value)
+    if base != "full":
+        for key, value in zip(OPTIONS, PRESETS[base], strict=True):
+            if getattr(a, key) is None:
+                setattr(a, key, value)
     if a.renderer == "metal":
         # Random ortho scenes stay orthographic even when toggling blur.
         if a.projection == "ortho":
