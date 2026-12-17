@@ -15,6 +15,8 @@ from .paper import THICKNESS, FoldingWood, Paper
 
 
 def window_position(a):
+    if getattr(a, "indoor", None):
+        return a.indoor["window"]
     return (-6, 10, 12) if a.mount == "wall" else (-6, 5, 13)
 
 
@@ -86,6 +88,9 @@ def build(a, board, tmp=None, backend=None):
     depth = (
         THICKNESS if paper else {"wood": 0.86, "sheet": 0.095, "screen": 0.02}[a.board]
     )
+    indoor = getattr(a, "indoor", None)
+    if indoor:
+        depth = indoor["depth"]
     variant = a.seed % 8
     board_key = variant if a.board == "wood" else 0
     if board_style:
@@ -523,6 +528,12 @@ def build(a, board, tmp=None, backend=None):
         # The frame sits below the sheet. A table at the top of
         # the frame would swallow the recessed stands and their hand pieces.
         depth += frame_depth
+    if indoor:
+        from .indoor import add_walls, mat_tile
+
+        if background["material"] == "fabric":
+            back = mat_tile(back)
+        add_walls(backend, a, -depth)
     table = mesh.box(
         "Backdrop",
         0,

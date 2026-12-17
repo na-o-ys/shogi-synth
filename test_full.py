@@ -43,6 +43,27 @@ EXCLUDED = {
 
 
 class FullPreset(unittest.TestCase):
+    def test_indoor_opt_in(self):
+        from shogi_synth.v2 import indoor, scene
+
+        def settings():
+            return argparse.Namespace(
+                renderer="metal", mount="table", board="wood", fold_deg=1,
+                seed=354, azimuth=90,
+            )
+
+        a, b = settings(), settings()
+        self.assertEqual(scene.window_position(a), (-6, 5, 13))
+        indoor.configure(a)
+        indoor.configure(b)
+        self.assertEqual(a, b)
+        self.assertEqual(scene.window_position(a), a.indoor["window"])
+        self.assertLessEqual(a.indoor["depth"], 0.4)
+        self.assertIn(a.appearance["background"]["material"], ("wood", "fabric"))
+        a.mount = "wall"
+        with self.assertRaises(ValueError):
+            indoor.configure(a)
+
     def test_contract(self):
         actions = {
             a.dest: a for a in cli.build_parser()._actions if a.dest not in EXCLUDED
