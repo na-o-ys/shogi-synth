@@ -135,6 +135,8 @@ def build_parser():
             help="Metal: vary colors, textures and gloss (" + part + ")",
         )
     scene.add_argument("--paper-fold", choices=("none", "center", "cross", "random"))
+    scene.add_argument("--fold-deg", type=float, default=argparse.SUPPRESS,
+                       help="Metal wood board, central ridge angle per leaf (0..8 degrees)")
     scene.add_argument("--font-file", type=Path)
     scene.add_argument(
         "--double",
@@ -328,6 +330,10 @@ def parse(argv=None):
         args.lens = 55.0
     if not 1 <= args.jobs <= 64:
         p.error("--jobs must be 1..64")
+    if hasattr(args, "fold_deg"):
+        if not 0 <= args.fold_deg <= 8 or args.renderer != "metal" or args.board not in (None, "wood"):
+            p.error("--fold-deg requires Metal, wood and an angle in 0..8")
+        args.board = "wood"
     if args.hands == "floor" and args.mount == "wall":
         p.error("--hands floor requires --mount table")
     if any(x is not None for x in (args.paper_fold, args.paper_wave, args.paper_curl)):

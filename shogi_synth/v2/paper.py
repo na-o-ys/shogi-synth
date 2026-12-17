@@ -138,3 +138,31 @@ class Paper:
         dy, dx = np.gradient(self.z, self.y, self.x)
         x, y = np.meshgrid(self.x, self.y)
         return np.stack((x, y, self.z, -dx, -dy), axis=-1).astype(np.float32)
+
+
+class FoldingWood(Paper):
+    """Two rigid leaves raised at the middle rank, sharing the Metal height mesh."""
+
+    def __init__(self, w, h, degrees):
+        # Include the ridge and every grid line in a small square mesh.
+        self.x = np.r_[-w / 2, np.linspace(-X, X, 19), w / 2]
+        self.y = np.r_[-h / 2, np.linspace(-Y, Y, 19), h / 2]
+        self.angle = math.radians(degrees)
+        self.params = {"fold_deg": degrees}
+        profile = (h / 2 - abs(self.y)) * math.tan(self.angle)
+        self.z = np.broadcast_to(profile[:, None], (len(self.y), len(self.x)))
+
+    @property
+    def intersection_z(self):
+        return self.z[1:-1:2, 1:-1:2][::-1]
+
+    def seat(self, obj):
+        x, y, _ = obj.location
+        # A piece straddling the hinge rests level on the ridge.
+        if abs(y) < DY / 2:
+            obj.location = (x, y, self.height(x, 0) + 0.001)
+            return
+        angle = -math.copysign(self.angle, y)
+        c, s = math.cos(angle), math.sin(angle)
+        obj.tilt = np.array([[1, 0, 0], [0, c, -s], [0, s, c]])
+        obj.location = (x, y, self.height(x, y) + 0.001)

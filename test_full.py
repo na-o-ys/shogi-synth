@@ -36,6 +36,7 @@ EXCLUDED = {
     "props_dir",
     "props_count",
     "font_file",
+    "fold_deg",  # opt-in geometry, keeps seeded full scenes unchanged
     "focal_mm",
     "focus_mm",
 }
@@ -186,3 +187,23 @@ class FullPreset(unittest.TestCase):
             )
             for seed in range(8):
                 validate.check(Path(directory) / f"{seed:09d}.json")
+
+
+class FoldingBoard(unittest.TestCase):
+    def test_opt_in_metal(self):
+        from shogi_synth.v2.paper import FoldingWood
+        from shogi_synth.positions import X, Y
+
+        fold = FoldingWood(2 * X + .36, 2 * Y + .36, 5)
+        self.assertEqual(fold.intersection_z.shape, (10, 10))
+        self.assertGreater(fold.height(0, 0), fold.height(0, Y))
+        self.assertEqual(fold.height(0, Y), fold.height(0, -Y))
+        flat = online.make_settings(22, preset="physical")
+        self.assertFalse(hasattr(flat, "fold_deg"))
+        for degree in (1.5, 6):
+            a = online.make_settings(22, preset="physical", overrides={"fold_deg": degree, "elevation": 12})
+            self.assertEqual(a.board, "wood")
+            if sys.platform == "darwin":
+                frame = online.render_settings(a, shogi.Board())
+                self.assertEqual(frame.metadata["folding"]["fold_deg"], degree)
+                validate.check_data(frame.metadata)

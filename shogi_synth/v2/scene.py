@@ -11,7 +11,7 @@ from ..positions import DY, WIDTHS, X, Y
 from ..textures import ASSETS, grain
 from . import appearance, art
 from . import hands as reserve
-from .paper import THICKNESS, Paper
+from .paper import THICKNESS, FoldingWood, Paper
 
 
 def window_position(a):
@@ -94,10 +94,19 @@ def build(a, board, tmp=None, backend=None):
         ("board", a.board, a.theme, a.coordinates, board_key),
         lambda: art.board_texture(a, w, h, random.Random(variant) if backend else rng),
     )
+    if getattr(a, "fold_deg", 0):
+        from PIL import ImageDraw
+
+        paper = FoldingWood(w, h, a.fold_deg)
+        base = base.copy()  # never mark the cached flat board
+        mid = base.height // 2
+        draw = ImageDraw.Draw(base)
+        draw.line((0, mid, base.width, mid), "#603f24", max(1, base.height // 400))
+        draw.line((0, mid + 3, base.width, mid + 3), "#ffdda5")
     grid = block("Grid", 0, 0, 0, w, h, depth, base, style=board_style)
     if paper:
         grid.paper = paper
-        if not board_style:
+        if not board_style and a.board == "paper":
             grid.gloss = 0.18
     wooden = memo(
         "wood",
@@ -244,7 +253,7 @@ def build(a, board, tmp=None, backend=None):
                 0.001,
                 p.color * math.pi + math.radians(noise.gauss(0, a.rotation)),
             )
-    if paper:
+    if a.board == "paper":
         paper.settle()
         depth = -float(paper.z.min()) + THICKNESS
         grid.location = (0, 0, -depth)
@@ -667,7 +676,7 @@ def metadata(a, board, labels, w, h, font, project, top, paper=None):
         ],
     }
     if paper:
-        data["paper"] = dict(
+        data["folding" if a.board == "wood" else "paper"] = dict(
             paper.params,
             projection_matrix=project.matrix,
             intersection_z=paper.intersection_z.tolist(),

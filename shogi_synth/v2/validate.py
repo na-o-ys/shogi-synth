@@ -43,10 +43,10 @@ def check_data(data, *, image_size=None, label="frame") -> int:
         data["grid"] == [grid[0][0], grid[0][-1], grid[-1][-1], grid[-1][0]],
         "grid order",
     )
-    if data["style"].get("board") == "paper":
+    if data["style"].get("board") == "paper" or data["style"].get("fold_deg"):
         from ..positions import DY, X, Y
 
-        surface = data.get("paper", {})
+        surface = data.get("folding" if data["style"].get("fold_deg") else "paper", {})
         z = np.asarray(surface.get("intersection_z"), dtype=float)
         matrix = np.asarray(surface.get("projection_matrix"), dtype=float)
         require(z.shape == (10, 10) and matrix.shape == (3, 4), "paper geometry")

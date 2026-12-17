@@ -302,7 +302,7 @@ def _camera_from_corners(a, corners):
         return [round(float(half[0] + x * f), 4), round(float(half[1] - y * f), 4)]
 
     # Store the exact 3D-to-pixel mapping for independent checks of nonplanar labels.
-    if a.board == "paper":
+    if a.board == "paper" or getattr(a, "fold_deg", 0):
         divisor = np.array([0, 0, 0, 1]) if ortho else np.r_[-axis, distance]
         project.matrix = np.stack(
             (
